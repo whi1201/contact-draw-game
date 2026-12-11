@@ -58,7 +58,6 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
-  // Live countdown timer synced with server phaseEndsAt
   useEffect(() => {
     if (!gameState?.phaseEndsAt) {
       setSecondsLeft(0);
@@ -78,7 +77,7 @@ export default function App() {
   };
 
   const connectToRoom = (code: string, size?: number) => {
-    if (!name.trim()) return alert("Enter your nickname first!");
+    if (!name.trim()) return alert("Enter your callsign first!");
 
     const params = new URLSearchParams({
       room: code.toUpperCase(),
@@ -166,20 +165,34 @@ export default function App() {
   // --- JOIN / CREATE SCREEN ---
   if (!joinedRoom || !gameState) {
     return (
-      <div style={{ maxWidth: 440, margin: "32px auto", padding: 20, fontFamily: "system-ui" }}>
-        <h1 style={{ textAlign: "center" }}>Party Word Draw</h1>
-        <label style={{ display: "block", fontWeight: 600, marginBottom: 6 }}>Your Nickname</label>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. Alex"
-          style={{ width: "100%", padding: 12, fontSize: 16, borderRadius: 8, border: "1px solid #cbd5e1", boxSizing: "border-box" }}
-        />
+      <div className="bp-container" style={{ maxWidth: 480 }}>
+        <div className="bp-header">
+          <div>
+            <h1 className="bp-title">BUGGED</h1>
+            <div className="mono" style={{ fontSize: 12, opacity: 0.85, marginTop: 4 }}>
+              VISUAL SIGNAL INTERCEPTION
+            </div>
+          </div>
+          <span className="bp-tag">REV 4.0</span>
+        </div>
 
-        <div style={{ marginTop: 24, padding: 16, border: "1px solid #e2e8f0", borderRadius: 12 }}>
-          <h3 style={{ marginTop: 0 }}>Create a New Room</h3>
-          <label style={{ display: "block", fontSize: 14, marginBottom: 6 }}>
-            Target Group Size: <strong>{groupSize} players</strong>
+        <div className="bp-card">
+          <span className="bp-card-label">OPERATOR ID</span>
+          <label className="mono" style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
+            CALLSIGN
+          </label>
+          <input
+            className="bp-input"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. ECHO-7"
+          />
+        </div>
+
+        <div className="bp-card">
+          <span className="bp-card-label">NEW FREQUENCY</span>
+          <label className="mono" style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
+            SQUAD CAPACITY: <strong>{groupSize} OPERATORS</strong>
           </label>
           <input
             type="range"
@@ -187,33 +200,36 @@ export default function App() {
             max={12}
             value={groupSize}
             onChange={(e) => setGroupSize(Number(e.target.value))}
-            style={{ width: "100%", marginBottom: 12 }}
+            style={{ width: "100%", marginBottom: 14, accentColor: "#7dd3fc" }}
           />
           <button
+            className="bp-btn"
             onClick={() => connectToRoom(generateRoomCode(), groupSize)}
-            style={{ width: "100%", padding: 12, fontSize: 16, fontWeight: 700, borderRadius: 8, border: "none", background: "#2563eb", color: "white", cursor: "pointer" }}
+            style={{ width: "100%" }}
           >
-            Create Room
+            Open New Frequency
           </button>
         </div>
 
-        <div style={{ marginTop: 20, padding: 16, border: "1px solid #e2e8f0", borderRadius: 12 }}>
-          <h3 style={{ marginTop: 0 }}>Join Existing Room</h3>
+        <div className="bp-card">
+          <span className="bp-card-label">TUNE IN</span>
           <input
+            className="bp-input"
             value={roomCode}
             onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
             maxLength={4}
-            placeholder="4-LETTER CODE"
-            style={{ width: "100%", padding: 12, fontSize: 18, textAlign: "center", letterSpacing: 4, borderRadius: 8, border: "1px solid #cbd5e1", boxSizing: "border-box", marginBottom: 12 }}
+            placeholder="4-LETTER FREQ"
+            style={{ textAlign: "center", letterSpacing: 6, fontSize: 20, marginBottom: 12 }}
           />
           <button
+            className="bp-btn bp-btn-outline"
             onClick={() => {
-              if (roomCode.trim().length !== 4) return alert("Enter a 4-letter room code!");
+              if (roomCode.trim().length !== 4) return alert("Enter a 4-letter frequency code!");
               connectToRoom(roomCode.trim());
             }}
-            style={{ width: "100%", padding: 12, fontSize: 16, fontWeight: 700, borderRadius: 8, border: "none", background: "#0f172a", color: "white", cursor: "pointer" }}
+            style={{ width: "100%" }}
           >
-            Join Room
+            Join Frequency
           </button>
         </div>
       </div>
@@ -222,149 +238,178 @@ export default function App() {
 
   const me = gameState.players.find((p) => p.id === myId);
   const amIHost = Boolean(me?.isHost);
-  const amIGuesser = myId === gameState.guesserId;
-  const guesserObj = gameState.players.find((p) => p.id === gameState.guesserId);
+  const amIInterceptor = myId === gameState.guesserId;
+  const interceptorObj = gameState.players.find((p) => p.id === gameState.guesserId);
   const myDrawing = gameState.drawings.find((d) => d.artistId === myId);
 
   // --- 1. LOBBY PHASE ---
   if (gameState.phase === "LOBBY") {
     return (
-      <div style={{ maxWidth: 440, margin: "32px auto", padding: 20, fontFamily: "system-ui" }}>
-        <div style={{ textAlign: "center", padding: 16, background: "#f1f5f9", borderRadius: 12 }}>
-          <div style={{ fontSize: 13, color: "#64748b", fontWeight: 600 }}>ROOM CODE</div>
-          <div style={{ fontSize: 42, fontWeight: 800, letterSpacing: 6 }}>{joinedRoom}</div>
+      <div className="bp-container" style={{ maxWidth: 480 }}>
+        <div className="bp-header">
+          <div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
+              ACTIVE FREQUENCY
+            </div>
+            <div className="mono" style={{ fontSize: 34, fontWeight: 800, letterSpacing: 6 }}>
+              {joinedRoom}
+            </div>
+          </div>
+          <span className="bp-tag">STANDBY</span>
         </div>
 
-        <h3 style={{ marginTop: 24 }}>
-          Players ({gameState.players.length} / {gameState.groupSize})
-        </h3>
-        <ul style={{ listStyle: "none", padding: 0 }}>
-          {gameState.players.map((p) => (
-            <li
-              key={p.id}
-              style={{
-                padding: "12px 16px",
-                marginBottom: 8,
-                background: p.id === myId ? "#e0f2fe" : "#f8fafc",
-                borderRadius: 8,
-                display: "flex",
-                justifyContent: "space-between",
-                fontWeight: 600,
-              }}
-            >
-              <span>{p.name} {p.id === myId && "(You)"}</span>
-              {p.isHost && <span>👑 Host</span>}
-            </li>
-          ))}
-        </ul>
+        <div className="bp-card">
+          <span className="bp-card-label">
+            CONNECTED OPERATORS ({gameState.players.length} / {gameState.groupSize})
+          </span>
+          <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+            {gameState.players.map((p) => (
+              <li
+                key={p.id}
+                className="mono"
+                style={{
+                  padding: "10px 14px",
+                  marginBottom: 8,
+                  border: p.id === myId ? "2px solid var(--bp-cyan)" : "1px solid rgba(255,255,255,0.35)",
+                  background: p.id === myId ? "rgba(125, 211, 252, 0.16)" : "rgba(255,255,255,0.06)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 14,
+                }}
+              >
+                <span>
+                  {p.name} {p.id === myId && "[YOU]"}
+                </span>
+                {p.isHost && <span style={{ color: "var(--bp-amber)" }}>★ LEAD</span>}
+              </li>
+            ))}
+          </ul>
 
-        {amIHost ? (
-          <button
-            disabled={gameState.players.length < 3}
-            onClick={() => sendAction({ type: "START_GAME" })}
-            style={{
-              width: "100%",
-              padding: 14,
-              marginTop: 16,
-              fontSize: 16,
-              fontWeight: 700,
-              borderRadius: 10,
-              border: "none",
-              background: gameState.players.length >= 3 ? "#16a34a" : "#cbd5e1",
-              color: "white",
-              cursor: gameState.players.length >= 3 ? "pointer" : "not-allowed",
-            }}
-          >
-            {gameState.players.length < 3 ? "Need at least 3 players..." : "Start Game"}
-          </button>
-        ) : (
-          <p style={{ textAlign: "center", color: "#64748b", marginTop: 20 }}>
-            Waiting for host to start...
-          </p>
-        )}
+          {amIHost ? (
+            <button
+              className="bp-btn"
+              disabled={gameState.players.length < 3}
+              onClick={() => sendAction({ type: "START_GAME" })}
+              style={{ width: "100%", marginTop: 12 }}
+            >
+              {gameState.players.length < 3 ? "Awaiting 3+ Operators..." : "Initiate Transmission"}
+            </button>
+          ) : (
+            <p className="mono" style={{ textAlign: "center", fontSize: 13, opacity: 0.85, marginTop: 16 }}>
+              Standing by for Frequency Lead to initiate...
+            </p>
+          )}
+        </div>
       </div>
     );
   }
 
-  // --- 2. PICK SECRET WORD PHASE ---
+  // --- 2. PICK CIPHER PHASE ---
   if (gameState.phase === "PICK_WORD") {
     return (
-      <div style={{ maxWidth: 440, margin: "40px auto", padding: 20, fontFamily: "system-ui", textAlign: "center" }}>
-        {amIGuesser ? (
-          <>
-            <div style={{ display: "inline-block", padding: "6px 14px", background: "#fef3c7", color: "#92400e", borderRadius: 20, fontWeight: 700, fontSize: 14 }}>
-              🕵️ YOU ARE THE GUESSER
-            </div>
-            <h2>Pick the Secret Word</h2>
-            <p style={{ color: "#475569" }}>
-              Scorers will unlock your word one letter at a time.
-            </p>
-            <input
-              value={wordInput}
-              onChange={(e) => setWordInput(e.target.value.toUpperCase())}
-              maxLength={12}
-              placeholder="e.g. PLATYPUS"
-              style={{ width: "100%", padding: 14, fontSize: 22, textAlign: "center", letterSpacing: 3, borderRadius: 10, border: "2px solid #cbd5e1", boxSizing: "border-box", marginTop: 12 }}
-            />
-            {errorMsg && <p style={{ color: "#dc2626", fontWeight: 600 }}>{errorMsg}</p>}
-            <button
-              onClick={() => {
-                sendAction({ type: "SUBMIT_SECRET_WORD", word: wordInput });
-                setWordInput("");
-              }}
-              style={{ width: "100%", padding: 14, marginTop: 16, fontSize: 16, fontWeight: 700, borderRadius: 10, border: "none", background: "#2563eb", color: "white", cursor: "pointer" }}
-            >
-              Lock In Secret Word
-            </button>
-          </>
-        ) : (
-          <>
-            <div style={{ display: "inline-block", padding: "6px 14px", background: "#dcfce7", color: "#166534", borderRadius: 20, fontWeight: 700, fontSize: 14 }}>
-              🎨 YOU ARE A SCORER
-            </div>
-            <h2 style={{ marginTop: 24 }}>Waiting for {guesserObj?.name}...</h2>
-            <p style={{ color: "#64748b" }}>
-              They are choosing a secret word for your team to crack!
-            </p>
-          </>
-        )}
+      <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
+        <div className="bp-card" style={{ marginTop: 24 }}>
+          <span className="bp-card-label">ASSIGNMENT BRIEFING</span>
+          {amIInterceptor ? (
+            <>
+              <div className="badge-role role-interceptor">📡 ROLE: INTERCEPTOR</div>
+              <h2 style={{ marginTop: 16, marginBottom: 8 }}>Set the Target Cipher</h2>
+              <p style={{ fontSize: 14, opacity: 0.9 }}>
+                Broadcasters will decode your cipher one character at a time.
+              </p>
+              <input
+                className="bp-input"
+                value={wordInput}
+                onChange={(e) => setWordInput(e.target.value.toUpperCase())}
+                maxLength={12}
+                placeholder="e.g. SATELLITE"
+                style={{ fontSize: 22, textAlign: "center", letterSpacing: 4, marginTop: 12 }}
+              />
+              {errorMsg && (
+                <p className="mono" style={{ color: "var(--bp-red)", fontSize: 13, marginTop: 8 }}>
+                  ⚠ {errorMsg}
+                </p>
+              )}
+              <button
+                className="bp-btn"
+                onClick={() => {
+                  sendAction({ type: "SUBMIT_SECRET_WORD", word: wordInput });
+                  setWordInput("");
+                }}
+                style={{ width: "100%", marginTop: 16 }}
+              >
+                Encrypt Cipher
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="badge-role role-broadcaster">📻 ROLE: BROADCASTER</div>
+              <h2 style={{ marginTop: 18, marginBottom: 8 }}>Monitoring {interceptorObj?.name}...</h2>
+              <p style={{ fontSize: 14, opacity: 0.9 }}>
+                The Interceptor is encrypting a cipher for your squad to crack.
+              </p>
+            </>
+          )}
+        </div>
       </div>
     );
   }
 
-  // --- Shared Top Status Bar for Active Phases ---
+  // --- Shared Blueprint Header for Active Phases ---
+  const displayChars = amIInterceptor
+    ? (gameState.secretWord || "").split("")
+    : [...gameState.revealedPrefix.split(""), "?"];
+
   const TopHeader = (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: "#0f172a", color: "white", padding: "12px 16px", borderRadius: 12, marginBottom: 16 }}>
+    <div className="bp-header">
       <div>
-        <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700 }}>
-          {amIGuesser ? "SECRET WORD" : "UNLOCKED LETTERS"}
+        <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)", letterSpacing: 1 }}>
+          {amIInterceptor ? "TARGET CIPHER" : "DECODED CIPHER STREAM"}
         </div>
-        <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: 4 }}>
-          {amIGuesser ? gameState.secretWord : `${gameState.revealedPrefix}...`}
+        <div className="cipher-slots" style={{ justifyContent: "flex-start", margin: "6px 0 0 0" }}>
+          {displayChars.map((ch, idx) => (
+            <div key={idx} className="cipher-box" style={{ width: 34, height: 40, fontSize: 18 }}>
+              {ch}
+            </div>
+          ))}
         </div>
       </div>
       <div style={{ textAlign: "right" }}>
-        <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700 }}>TIME LEFT</div>
-        <div style={{ fontSize: 24, fontWeight: 800, color: secondsLeft <= 5 ? "#f87171" : "#38bdf8" }}>
+        <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
+          WINDOW
+        </div>
+        <div
+          className="mono"
+          style={{
+            fontSize: 28,
+            fontWeight: 800,
+            color: secondsLeft <= 5 ? "var(--bp-red)" : "var(--bp-white)",
+          }}
+        >
           {secondsLeft}s
         </div>
       </div>
     </div>
   );
 
-  // --- 3. DRAWING PHASE (30s) ---
+  // --- 3. DRAWING / SCHEMATIC PHASE (30s) ---
   if (gameState.phase === "DRAWING") {
     return (
-      <div style={{ maxWidth: 480, margin: "20px auto", padding: 16, fontFamily: "system-ui" }}>
+      <div className="bp-container" style={{ maxWidth: 520 }}>
         {TopHeader}
 
         {myDrawing ? (
-          <div style={{ background: "#f8fafc", padding: 16, borderRadius: 14, border: "1px solid #e2e8f0" }}>
+          <div className="bp-card">
+            <span className="bp-card-label">TRANSMITTING SCHEMATIC</span>
             <div style={{ textAlign: "center", marginBottom: 12 }}>
-              <span style={{ fontSize: 12, fontWeight: 700, color: "#0369a1" }}>DRAW THIS WORD:</span>
-              <div style={{ fontSize: 28, fontWeight: 800, color: "#0f172a" }}>{myDrawing.prompt}</div>
-              <div style={{ fontSize: 12, color: "#64748b" }}>
-                Keep it tricky for {guesserObj?.name}, clear for Scorers!
+              <span className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
+                SKETCH THIS SIGNAL KEY:
+              </span>
+              <div className="mono" style={{ fontSize: 26, fontWeight: 800, letterSpacing: 2 }}>
+                {myDrawing.prompt}
+              </div>
+              <div style={{ fontSize: 12, opacity: 0.85, marginTop: 2 }}>
+                Keep it cryptic for {interceptorObj?.name}, readable for Broadcasters!
               </div>
             </div>
             <DrawingCanvas
@@ -376,15 +421,23 @@ export default function App() {
           </div>
         ) : (
           <div>
-            <div style={{ textAlign: "center", padding: "10px 14px", background: amIGuesser ? "#fef3c7" : "#e0f2fe", borderRadius: 10, marginBottom: 14, fontWeight: 600, fontSize: 14 }}>
-              {amIGuesser
-                ? `🕵️ Watch closely! Artists are drawing words starting with "${gameState.revealedPrefix.slice(-1)}"`
-                : `👀 Watch the artists draw words starting with "${gameState.revealedPrefix.slice(-1)}"`}
+            <div
+              className="bp-card mono"
+              style={{
+                padding: "10px 14px",
+                fontSize: 13,
+                textAlign: "center",
+                borderColor: amIInterceptor ? "var(--bp-amber)" : "var(--bp-cyan)",
+              }}
+            >
+              {amIInterceptor
+                ? `📡 INTERCEPT FEED: Broadcasters are sketching keys starting with "${gameState.revealedPrefix.slice(-1)}"`
+                : `📻 INCOMING FEED: Broadcasters are sketching keys starting with "${gameState.revealedPrefix.slice(-1)}"`}
             </div>
             <div style={{ display: "grid", gap: 14 }}>
               {gameState.drawings.map((d) => (
-                <div key={d.artistId} style={{ background: "#f8fafc", padding: 12, borderRadius: 12, border: "1px solid #e2e8f0" }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>🎨 {d.artistName}</div>
+                <div key={d.artistId} className="bp-card" style={{ marginBottom: 0 }}>
+                  <span className="bp-card-label">CH // {d.artistName}</span>
                   <DrawingCanvas strokes={d.strokes} editable={false} />
                 </div>
               ))}
@@ -395,46 +448,55 @@ export default function App() {
     );
   }
 
-  // --- 4. GUESSING PHASE (20s) ---
+  // --- 4. GUESSING / INTERCEPT PHASE (20s) ---
   if (gameState.phase === "GUESSING") {
     const amIOnlyArtist = gameState.drawings.length === 1 && myDrawing;
 
     return (
-      <div style={{ maxWidth: 480, margin: "20px auto", padding: 16, fontFamily: "system-ui" }}>
+      <div className="bp-container" style={{ maxWidth: 520 }}>
         {TopHeader}
 
-        <div style={{ textAlign: "center", marginBottom: 12, fontWeight: 700, color: amIGuesser ? "#b45309" : "#15803d" }}>
-          {amIGuesser
-            ? `🚫 TYPE FAST TO BLOCK DRAWINGS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`
-            : `⚡ GUESS OTHER DRAWINGS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`}
+        <div
+          className="mono"
+          style={{
+            textAlign: "center",
+            marginBottom: 14,
+            fontWeight: 700,
+            fontSize: 13,
+            color: amIInterceptor ? "var(--bp-amber)" : "var(--bp-green)",
+          }}
+        >
+          {amIInterceptor
+            ? `⚡ INTERCEPT & JAM TRANSMISSIONS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`
+            : `⚡ DECODE TRANSMISSIONS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`}
         </div>
 
-        {/* All Active Drawings */}
-        <div style={{ display: "grid", gap: 12, marginBottom: 14 }}>
+        <div style={{ display: "grid", gap: 14, marginBottom: 14 }}>
           {gameState.drawings.map((d) => (
             <div
               key={d.artistId}
+              className="bp-card"
               style={{
-                background: d.blockedByGuesser ? "#fee2e2" : d.decodedByScorer ? "#fef9c3" : "#f8fafc",
-                padding: 12,
-                borderRadius: 12,
-                border: d.blockedByGuesser
-                  ? "2px solid #dc2626"
+                marginBottom: 0,
+                borderColor: d.blockedByGuesser
+                  ? "var(--bp-red)"
                   : d.decodedByScorer
-                  ? "2px solid #eab308"
-                  : "1px solid #e2e8f0",
+                  ? "var(--bp-green)"
+                  : "var(--bp-white)",
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 700 }}>
-                  🎨 {d.artistName} {d.prompt ? `(${d.prompt})` : ""}
-                </span>
+              <span className="bp-card-label">
+                {d.artistName} {d.prompt ? `// ${d.prompt}` : ""}
+              </span>
+              <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8, minHeight: 26 }}>
                 {d.blockedByGuesser ? (
-                  <span style={{ fontSize: 12, fontWeight: 800, color: "#dc2626" }}>🚫 BLOCKED!</span>
+                  <span className="stamp-jammed">JAMMED</span>
                 ) : d.decodedByScorer ? (
-                  <span style={{ fontSize: 12, fontWeight: 800, color: "#a16207" }}>✅ DECODED (HOLDING...)</span>
+                  <span className="stamp-received">RECEIVED (HOLDING)</span>
                 ) : (
-                  <span style={{ fontSize: 12, color: "#64748b" }}>Open</span>
+                  <span className="mono" style={{ fontSize: 11, opacity: 0.75 }}>
+                    SIGNAL OPEN
+                  </span>
                 )}
               </div>
               <DrawingCanvas strokes={d.strokes} editable={false} />
@@ -442,7 +504,6 @@ export default function App() {
           ))}
         </div>
 
-        {/* Rapid Guess Input */}
         {!amIOnlyArtist ? (
           <form
             onSubmit={(e) => {
@@ -454,41 +515,50 @@ export default function App() {
             style={{ display: "flex", gap: 8 }}
           >
             <input
+              className="bp-input"
               autoFocus
               value={guessInput}
               onChange={(e) => setGuessInput(e.target.value.toUpperCase())}
-              placeholder={`Starts with ${gameState.revealedPrefix.slice(-1)}...`}
-              style={{ flex: 1, padding: 12, fontSize: 16, borderRadius: 10, border: "2px solid #2563eb", textTransform: "uppercase" }}
+              placeholder={`KEY STARTING WITH ${gameState.revealedPrefix.slice(-1)}...`}
+              style={{ flex: 1, textTransform: "uppercase" }}
             />
             <button
               type="submit"
-              style={{ padding: "0 20px", fontSize: 16, fontWeight: 700, borderRadius: 10, border: "none", background: "#2563eb", color: "white", cursor: "pointer" }}
+              className={`bp-btn ${amIInterceptor ? "bp-btn-jam" : "bp-btn-receive"}`}
             >
-              Guess
+              {amIInterceptor ? "Jam" : "Decode"}
             </button>
           </form>
         ) : (
-          <div style={{ textAlign: "center", padding: 12, background: "#f1f5f9", borderRadius: 10, color: "#475569", fontSize: 14 }}>
-            Fingers crossed! Waiting for others to decode your drawing...
+          <div className="bp-card mono" style={{ textAlign: "center", fontSize: 13, padding: 12 }}>
+            Signal broadcast active. Awaiting squad reception...
           </div>
         )}
 
-        {/* Live Guess Feed */}
-        <div style={{ marginTop: 12, maxHeight: 110, overflowY: "auto", background: "#f8fafc", padding: 10, borderRadius: 10, border: "1px solid #e2e8f0" }}>
+        {/* Live Intercept Log */}
+        <div className="bp-card" style={{ marginTop: 14, padding: 12, maxHeight: 120, overflowY: "auto" }}>
+          <span className="bp-card-label">FREQUENCY LOG</span>
           {feed.length === 0 ? (
-            <div style={{ fontSize: 12, color: "#94a3b8", textAlign: "center" }}>Guesses appear here live...</div>
+            <div className="mono" style={{ fontSize: 12, opacity: 0.7, textAlign: "center" }}>
+              Monitoring radio traffic...
+            </div>
           ) : (
             feed.map((item) => (
               <div
                 key={item.id}
+                className="mono"
                 style={{
-                  fontSize: 13,
+                  fontSize: 12,
                   padding: "3px 0",
-                  fontWeight: item.highlight ? 800 : 400,
-                  color: item.highlight ? (item.isGuesser ? "#dc2626" : "#16a34a") : "#334155",
+                  fontWeight: item.highlight ? 700 : 400,
+                  color: item.highlight
+                    ? item.isGuesser
+                      ? "var(--bp-red)"
+                      : "var(--bp-green)"
+                    : "var(--bp-white)",
                 }}
               >
-                <strong>{item.playerName}:</strong> {item.text}
+                <strong>[{item.playerName}]:</strong> {item.text}
               </div>
             ))
           )}
@@ -500,27 +570,56 @@ export default function App() {
   // --- 5. ROUND RESULT PHASE (5s) ---
   if (gameState.phase === "ROUND_RESULT") {
     return (
-      <div style={{ maxWidth: 460, margin: "32px auto", padding: 20, fontFamily: "system-ui", textAlign: "center" }}>
+      <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
         {TopHeader}
-        <div style={{ padding: 20, borderRadius: 14, background: gameState.roundUnlockedLetter ? "#dcfce7" : "#fee2e2", marginBottom: 20 }}>
-          <h2 style={{ margin: "0 0 8px 0", color: gameState.roundUnlockedLetter ? "#166534" : "#991b1b" }}>
-            {gameState.roundUnlockedLetter ? "🔓 New Letter Unlocked!" : "🛡️ Guesser Blocked Everything!"}
+        <div
+          className="bp-card"
+          style={{
+            borderColor: gameState.roundUnlockedLetter ? "var(--bp-green)" : "var(--bp-red)",
+          }}
+        >
+          <span className="bp-card-label">TRANSMISSION REPORT</span>
+          <h2
+            style={{
+              margin: "6px 0 8px 0",
+              color: gameState.roundUnlockedLetter ? "var(--bp-green)" : "var(--bp-red)",
+            }}
+          >
+            {gameState.roundUnlockedLetter ? "SIGNAL RECEIVED // CHARACTER UNLOCKED" : "ALL SIGNALS JAMMED"}
           </h2>
-          <p style={{ margin: 0, color: "#334155" }}>
+          <p className="mono" style={{ margin: 0, fontSize: 13 }}>
             {gameState.roundUnlockedLetter
-              ? `Next round uses the new letter "${gameState.revealedPrefix.slice(-1)}"!`
-              : `No new letters revealed. Trying letter "${gameState.revealedPrefix.slice(-1)}" again!`}
+              ? `Next transmission locks onto character "${gameState.revealedPrefix.slice(-1)}".`
+              : `Cipher blocked. Re-transmitting on character "${gameState.revealedPrefix.slice(-1)}".`}
           </p>
         </div>
 
-        <div style={{ textAlign: "left" }}>
-          <h4>Round Answers:</h4>
+        <div className="bp-card" style={{ textAlign: "left" }}>
+          <span className="bp-card-label">KEY LOG</span>
           {gameState.drawings.map((d) => (
-            <div key={d.artistId} style={{ padding: 12, marginBottom: 8, background: "#f8fafc", borderRadius: 10, display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
-              <span>{d.artistName}: <strong>{d.prompt}</strong></span>
+            <div
+              key={d.artistId}
+              className="mono"
+              style={{
+                padding: "10px 12px",
+                marginBottom: 8,
+                border: "1px solid rgba(255,255,255,0.3)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontSize: 13,
+              }}
+            >
               <span>
-                {d.blockedByGuesser ? "🚫 Blocked" : d.decodedByScorer ? "✅ Secured" : "⏳ Missed"}
+                {d.artistName}: <strong>{d.prompt}</strong>
               </span>
+              {d.blockedByGuesser ? (
+                <span className="stamp-jammed">JAMMED</span>
+              ) : d.decodedByScorer ? (
+                <span className="stamp-received">RECEIVED</span>
+              ) : (
+                <span style={{ opacity: 0.7 }}>LOST</span>
+              )}
             </div>
           ))}
         </div>
@@ -532,31 +631,53 @@ export default function App() {
   const sortedPlayers = [...gameState.players].sort((a, b) => b.score - a.score);
 
   return (
-    <div style={{ maxWidth: 440, margin: "32px auto", padding: 20, fontFamily: "system-ui", textAlign: "center" }}>
-      <h1>🎉 Full Word Revealed!</h1>
-      <div style={{ fontSize: 36, fontWeight: 800, letterSpacing: 6, padding: 20, background: "#dcfce7", color: "#166534", borderRadius: 12, margin: "16px 0" }}>
-        {gameState.secretWord}
+    <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
+      <div className="bp-card" style={{ marginTop: 20 }}>
+        <span className="bp-card-label">DECRYPTION COMPLETE</span>
+        <h2 style={{ marginBottom: 8 }}>FULL CIPHER CRACKED</h2>
+        <div className="cipher-slots">
+          {(gameState.secretWord || "").split("").map((ch, idx) => (
+            <div key={idx} className="cipher-box" style={{ borderColor: "var(--bp-green)", color: "var(--bp-green)" }}>
+              {ch}
+            </div>
+          ))}
+        </div>
+        <p className="mono" style={{ fontSize: 13, opacity: 0.85 }}>
+          Decoded in {gameState.roundNumber} transmissions
+        </p>
       </div>
-      <p style={{ color: "#475569" }}>
-        Cracked in {gameState.roundNumber} rounds!
-      </p>
 
-      <div style={{ textAlign: "left", marginTop: 24 }}>
-        <h3>Scoreboard</h3>
+      <div className="bp-card" style={{ textAlign: "left" }}>
+        <span className="bp-card-label">OPERATOR STANDINGS</span>
         {sortedPlayers.map((p, idx) => (
-          <div key={p.id} style={{ padding: "10px 14px", marginBottom: 8, background: "#f8fafc", borderRadius: 8, display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
-            <span>{idx === 0 ? "🏆 " : ""}{p.name} {p.id === gameState.guesserId ? "(Guesser)" : ""}</span>
-            <span>{p.score} pts</span>
+          <div
+            key={p.id}
+            className="mono"
+            style={{
+              padding: "10px 14px",
+              marginBottom: 8,
+              border: idx === 0 ? "2px solid var(--bp-amber)" : "1px solid rgba(255,255,255,0.3)",
+              display: "flex",
+              justifyContent: "space-between",
+              fontSize: 14,
+            }}
+          >
+            <span>
+              {idx === 0 ? "★ " : ""}
+              {p.name} {p.id === gameState.guesserId ? "[INTERCEPTOR]" : ""}
+            </span>
+            <strong>{p.score} PTS</strong>
           </div>
         ))}
       </div>
 
       {amIHost && (
         <button
+          className="bp-btn"
           onClick={() => sendAction({ type: "BACK_TO_LOBBY" })}
-          style={{ width: "100%", padding: 14, marginTop: 20, fontSize: 16, fontWeight: 700, borderRadius: 10, border: "none", background: "#2563eb", color: "white", cursor: "pointer" }}
+          style={{ width: "100%" }}
         >
-          Play Again (Back to Lobby)
+          Reset Frequency (Lobby)
         </button>
       )}
     </div>
