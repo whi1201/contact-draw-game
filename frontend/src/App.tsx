@@ -80,15 +80,23 @@ export default function App() {
   const connectToRoom = (code: string, size?: number) => {
     if (!name.trim()) return alert("Enter your nickname first!");
 
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.host.replace("-5173", "-8787");
     const params = new URLSearchParams({
       room: code.toUpperCase(),
       name: name.trim(),
       ...(size ? { size: String(size) } : {}),
     });
 
-    const ws = new WebSocket(`${protocol}//${host}/ws?${params.toString()}`);
+    const liveWorkerUrl = import.meta.env.VITE_WORKER_URL;
+    let wsUrl = "";
+    if (liveWorkerUrl) {
+      wsUrl = `${liveWorkerUrl}/ws?${params.toString()}`;
+    } else {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const host = window.location.host.replace("-5173", "-8787");
+      wsUrl = `${protocol}//${host}/ws?${params.toString()}`;
+    }
+
+    const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {
