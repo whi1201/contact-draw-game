@@ -3,19 +3,24 @@ import { isCleanWord, getPromptsForLetter } from "./words";
 export interface Env {
   GAME_ROOMS: DurableObjectNamespace;
   MATCHMAKER: DurableObjectNamespace;
+  TURNSTILE_SECRET_KEY?: string;
 }
 
 type GamePhase = "LOBBY" | "PICK_WORD" | "DRAWING" | "GUESSING" | "ROUND_RESULT" | "GAME_OVER";
 
 interface Player {
   id: string;
+  sessionToken: string;
   name: string;
   isHost: boolean;
   score: number;
+  connected: boolean;
 }
 
 export interface Stroke {
+  tool?: "pen" | "fill";
   color: string;
+  size?: number;
   points: { x: number; y: number }[];
 }
 
@@ -34,6 +39,31 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
+async function verifyTurnstileToken(
+  token: string | null,
+  secret: string | undefined,
+  ip: string | null
+): Promise<boolean> {
+  if (!secret) return true;
+  if (!token) return false;
+
+  const formData = new FormData();
+  formData.append("secret", secret);
+  formData.append("response", token);
+  if (ip) formData.append("remoteip", ip);
+
+  try {
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      body: formData,
+    });
+    const outcome = await res.json<{ success: boolean }>();
+    return outcome.success === true;
+  } catch {
+    return false;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
@@ -41,9 +71,18 @@ export default {
     }
 
     const url = new URL(request.url);
+    const clientIp = request.headers.get("CF-Connecting-IP");
 
-    // Public matchmaking endpoint
     if (url.pathname === "/public-match") {
+      const token = url.searchParams.get("cf_token");
+      const valid = await verifyTurnstileToken(token, env.TURNSTILE_SECRET_KEY, clientIp);
+      if (!valid) {
+        return Response.json(
+          { error: "Bot check failed. Please refresh and try again." },
+          { status: 403, headers: CORS_HEADERS }
+        );
+      }
+
       const mmId = env.MATCHMAKER.idFromName("GLOBAL_PUBLIC_QUEUE");
       const mmObj = env.MATCHMAKER.get(mmId);
       return mmObj.fetch(request);
@@ -92,7 +131,6 @@ export class Matchmaker implements DurableObject {
       return new Response("OK", { status: 200 });
     }
 
-    // Prune stale entries (> 10 minutes without heartbeat)
     const now = Date.now();
     for (const [code, info] of this.openRooms.entries()) {
       if (now - info.updatedAt > 10 * 60 * 1000) {
@@ -100,16 +138,11 @@ export class Matchmaker implements DurableObject {
       }
     }
 
-    // Prefer a room that already has players waiting
     const available = Array.from(this.openRooms.values()).sort((a, b) => b.count - a.count);
     if (available.length > 0) {
-      return Response.json(
-        { code: available[0].code, mode: "join" },
-        { headers: CORS_HEADERS }
-      );
+      return Response.json({ code: available[0].code, mode: "join" }, { headers: CORS_HEADERS });
     }
 
-    // Otherwise assign a fresh 4-letter public room code
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ";
     const freshCode = Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
     this.openRooms.set(freshCode, { code: freshCode, count: 0, max: 6, updatedAt: now });
@@ -126,13 +159,22 @@ export class GameRoom implements DurableObject {
   private state: DurableObjectState;
   private env: Env;
   private sessions: Map<WebSocket, Player> = new Map();
+  private playersById: Map<string, Player> = new Map();
+  private disconnectTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private socketIpMap: Map<WebSocket, string> = new Map();
+  private msgRateTracker: Map<string, { windowStart: number; count: number }> = new Map();
+
   private groupSize: number = 4;
   private roomCode: string = "";
   private isPublic: boolean = false;
 
   // Game State
   private phase: GamePhase = "LOBBY";
+  private gameMode: "single" | "legacy" = "legacy";
+  private legacyQueue: string[] = [];
+  private legacyTotalRounds: number = 0;
   private guesserId: string | null = null;
+  private interceptorRotationIndex: number = 0;
   private secretWord: string = "";
   private revealedCount: number = 0;
   private roundNumber: number = 0;
@@ -142,6 +184,7 @@ export class GameRoom implements DurableObject {
   private stuckRoundsOnLetter: number = 0;
   private interceptorEmpAvailable: boolean = true;
 
+  private usedWords: Set<string> = new Set();
   private drawings: Map<string, DrawingEntry> = new Map();
   private phaseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -161,13 +204,80 @@ export class GameRoom implements DurableObject {
     const publicFlag = url.searchParams.get("public") === "1";
     const name = (url.searchParams.get("name") || "Operator").slice(0, 16);
     const requestedSize = Number(url.searchParams.get("size"));
+    const sessionToken = url.searchParams.get("token") || "";
+    const turnstileToken = url.searchParams.get("cf_token");
+    const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
 
-    // Reject joining a room that does not exist yet
-    if (mode === "join" && this.sessions.size === 0) {
+    // Bot Guard 1: Per-IP concurrent connection limit (max 5 sockets per IP in a room)
+    let sameIpCount = 0;
+    for (const ip of this.socketIpMap.values()) {
+      if (ip === clientIp) sameIpCount++;
+    }
+    if (sameIpCount >= 5) {
+      server.send(JSON.stringify({ type: "ERROR", message: "Too many connections from this network." }));
+      server.close(1008, "Rate limited");
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Reconnect within 15s grace window
+    let reconnectingPlayer: Player | undefined;
+    if (sessionToken) {
+      for (const p of this.playersById.values()) {
+        if (p.sessionToken === sessionToken) {
+          reconnectingPlayer = p;
+          break;
+        }
+      }
+    }
+
+    if (reconnectingPlayer) {
+      const pendingTimer = this.disconnectTimers.get(reconnectingPlayer.id);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this.disconnectTimers.delete(reconnectingPlayer.id);
+      }
+      for (const [oldWs, p] of this.sessions.entries()) {
+        if (p.id === reconnectingPlayer.id) {
+          this.sessions.delete(oldWs);
+          this.socketIpMap.delete(oldWs);
+          try {
+            oldWs.close();
+          } catch {}
+        }
+      }
+
+      reconnectingPlayer.connected = true;
+      this.sessions.set(server, reconnectingPlayer);
+      this.socketIpMap.set(server, clientIp);
+
+      server.send(
+        JSON.stringify({
+          type: "WELCOME",
+          playerId: reconnectingPlayer.id,
+          sessionToken: reconnectingPlayer.sessionToken,
+          reconnected: true,
+        })
+      );
+      this.broadcastGameState();
+      this.attachSocketListeners(server, reconnectingPlayer);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Bot Guard 2: Verify Turnstile for fresh room creations / private joins
+    if (!publicFlag) {
+      const valid = await verifyTurnstileToken(turnstileToken, this.env.TURNSTILE_SECRET_KEY, clientIp);
+      if (!valid) {
+        server.send(JSON.stringify({ type: "ERROR", message: "Bot verification failed. Refresh and try again." }));
+        server.close(1008, "Bot check failed");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+    }
+
+    if (mode === "join" && this.playersById.size === 0) {
       server.send(
         JSON.stringify({
           type: "ERROR",
@@ -178,8 +288,7 @@ export class GameRoom implements DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Reject if room is already at capacity
-    if (this.sessions.size >= this.groupSize) {
+    if (this.playersById.size >= this.groupSize) {
       server.send(
         JSON.stringify({
           type: "ERROR",
@@ -190,7 +299,7 @@ export class GameRoom implements DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    const isHost = this.sessions.size === 0;
+    const isHost = this.playersById.size === 0;
     if (isHost) {
       this.roomCode = code;
       this.isPublic = publicFlag;
@@ -201,17 +310,45 @@ export class GameRoom implements DurableObject {
 
     const player: Player = {
       id: crypto.randomUUID(),
+      sessionToken: crypto.randomUUID(),
       name,
       isHost,
       score: 0,
+      connected: true,
     };
 
+    this.playersById.set(player.id, player);
     this.sessions.set(server, player);
-    server.send(JSON.stringify({ type: "WELCOME", playerId: player.id }));
+    this.socketIpMap.set(server, clientIp);
+
+    server.send(
+      JSON.stringify({
+        type: "WELCOME",
+        playerId: player.id,
+        sessionToken: player.sessionToken,
+      })
+    );
     this.broadcastGameState();
     this.syncMatchmaker();
+    this.attachSocketListeners(server, player);
 
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private attachSocketListeners(server: WebSocket, player: Player) {
     server.addEventListener("message", (event) => {
+      // Bot Guard 3: Per-player message rate limit (max 20 packets / second)
+      const now = Date.now();
+      const tracker = this.msgRateTracker.get(player.id) || { windowStart: now, count: 0 };
+      if (now - tracker.windowStart > 1000) {
+        tracker.windowStart = now;
+        tracker.count = 1;
+      } else {
+        tracker.count += 1;
+        if (tracker.count > 20) return;
+      }
+      this.msgRateTracker.set(player.id, tracker);
+
       try {
         const msg = JSON.parse(String(event.data));
         this.handleClientMessage(player, msg, server);
@@ -221,23 +358,35 @@ export class GameRoom implements DurableObject {
     });
 
     server.addEventListener("close", () => {
-      const leaving = this.sessions.get(server);
       this.sessions.delete(server);
+      this.socketIpMap.delete(server);
+      player.connected = false;
+      this.broadcastGameState();
 
-      if (leaving?.isHost && this.sessions.size > 0) {
-        const nextPlayer = this.sessions.values().next().value;
-        if (nextPlayer) nextPlayer.isHost = true;
-      }
+      // 15-second reconnect grace period
+      const timer = setTimeout(() => {
+        this.disconnectTimers.delete(player.id);
+        if (!player.connected) {
+          this.playersById.delete(player.id);
+          this.msgRateTracker.delete(player.id);
+          this.legacyQueue = this.legacyQueue.filter((id) => id !== player.id);
 
-      if (this.sessions.size < 3 && this.phase !== "LOBBY") {
-        this.resetToLobby();
-      } else {
-        this.broadcastGameState();
-      }
-      this.syncMatchmaker();
+          if (player.isHost && this.playersById.size > 0) {
+            const nextPlayer = this.playersById.values().next().value;
+            if (nextPlayer) nextPlayer.isHost = true;
+          }
+
+          if (this.playersById.size < 3 && this.phase !== "LOBBY") {
+            this.resetToLobby();
+          } else {
+            this.broadcastGameState();
+          }
+          this.syncMatchmaker();
+        }
+      }, 15_000);
+
+      this.disconnectTimers.set(player.id, timer);
     });
-
-    return new Response(null, { status: 101, webSocket: client });
   }
 
   private async syncMatchmaker() {
@@ -249,7 +398,7 @@ export class GameRoom implements DurableObject {
         method: "POST",
         body: JSON.stringify({
           code: this.roomCode,
-          count: this.sessions.size,
+          count: this.playersById.size,
           max: this.groupSize,
           isPublic: this.isPublic,
           phase: this.phase,
@@ -267,7 +416,6 @@ export class GameRoom implements DurableObject {
     }
   }
 
-  // Normalized point unit (100-point match baseline regardless of cipher length)
   private getPointUnit(): number {
     const lettersToUnlock = Math.max(1, this.secretWord.length - 1);
     return 100 / lettersToUnlock;
@@ -277,23 +425,84 @@ export class GameRoom implements DurableObject {
     return Math.round(val * 10) / 10;
   }
 
-  private handleClientMessage(player: Player, msg: any, ws: WebSocket) {
-    // 1. Host starts the game
-    if (msg.type === "START_GAME" && player.isHost && this.sessions.size >= 3) {
-      const allPlayers = Array.from(this.sessions.values());
+  private startNewCipherSeries(resetScores: boolean, mode?: "single" | "legacy") {
+    const allPlayers = Array.from(this.playersById.values());
+    if (mode) {
+      this.gameMode = mode;
+    }
+
+    if (resetScores) {
       allPlayers.forEach((p) => (p.score = 0));
-      const randomGuesser = allPlayers[Math.floor(Math.random() * allPlayers.length)];
-      this.guesserId = randomGuesser.id;
-      this.phase = "PICK_WORD";
-      this.secretWord = "";
-      this.revealedCount = 0;
-      this.roundNumber = 0;
-      this.stuckRoundsOnLetter = 0;
-      this.forcedAdvance = false;
-      this.interceptorEmpAvailable = true;
-      this.drawings.clear();
-      this.broadcastGameState();
-      this.syncMatchmaker();
+      if (this.gameMode === "legacy") {
+        const ids = allPlayers.map((p) => p.id);
+        for (let i = ids.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [ids[i], ids[j]] = [ids[j], ids[i]];
+        }
+        this.legacyQueue = ids;
+        this.legacyTotalRounds = ids.length;
+      } else {
+        this.legacyQueue = [];
+        this.legacyTotalRounds = 0;
+        this.interceptorRotationIndex = Math.floor(Math.random() * allPlayers.length);
+      }
+    }
+
+    if (this.gameMode === "legacy") {
+      let nextId: string | undefined;
+      while (this.legacyQueue.length > 0 && !nextId) {
+        const candidate = this.legacyQueue.shift()!;
+        if (this.playersById.has(candidate)) {
+          nextId = candidate;
+        }
+      }
+      this.guesserId = nextId || allPlayers[0].id;
+    } else {
+      if (!resetScores) {
+        this.interceptorRotationIndex = (this.interceptorRotationIndex + 1) % allPlayers.length;
+      }
+      this.guesserId = allPlayers[this.interceptorRotationIndex].id;
+    }
+
+    this.phase = "PICK_WORD";
+    this.secretWord = "";
+    this.revealedCount = 0;
+    this.roundNumber = 0;
+    this.stuckRoundsOnLetter = 0;
+    this.forcedAdvance = false;
+    this.interceptorEmpAvailable = true;
+    this.drawings.clear();
+    this.broadcastGameState();
+    this.syncMatchmaker();
+  }
+
+  private handleClientMessage(player: Player, msg: any, ws: WebSocket) {
+    // 1. Host starts a game from Lobby ("single" or "legacy")
+    if (msg.type === "START_GAME" && player.isHost && this.playersById.size >= 3) {
+      this.usedWords.clear();
+      const chosenMode = msg.gameMode === "single" ? "single" : "legacy";
+      this.startNewCipherSeries(true, chosenMode);
+    }
+
+    // 1b. Host advances to next Interceptor in Legacy Mode (preserves cumulative scores)
+    if (
+      msg.type === "NEXT_ROUND" &&
+      player.isHost &&
+      this.phase === "GAME_OVER" &&
+      this.playersById.size >= 3
+    ) {
+      this.startNewCipherSeries(false);
+    }
+
+    // 1c. Host starts a fresh "New Game" directly from GAME_OVER (resets scores & starts immediately)
+    if (
+      msg.type === "NEW_GAME" &&
+      player.isHost &&
+      this.phase === "GAME_OVER" &&
+      this.playersById.size >= 3
+    ) {
+      this.usedWords.clear();
+      this.startNewCipherSeries(true, this.gameMode);
     }
 
     // 2. Interceptor submits the secret cipher
@@ -316,15 +525,39 @@ export class GameRoom implements DurableObject {
       this.startDrawingPhase();
     }
 
-    // 3. Active Broadcaster streams a drawing stroke
+    // 3. Active Broadcaster streams a drawing stroke or fill action
     if (msg.type === "ADD_STROKE" && this.phase === "DRAWING") {
       const entry = this.drawings.get(player.id);
-      if (entry && msg.stroke && Array.isArray(msg.stroke.points)) {
-        entry.strokes.push(msg.stroke);
+      if (
+        entry &&
+        msg.stroke &&
+        Array.isArray(msg.stroke.points) &&
+        msg.stroke.points.length <= 600 &&
+        entry.strokes.length < 150
+      ) {
+        const sanitizedStroke: Stroke = {
+          tool: msg.stroke.tool === "fill" ? "fill" : "pen",
+          color: String(msg.stroke.color || "#0f172a"),
+          size: Number(msg.stroke.size) || 4,
+          points: msg.stroke.points,
+        };
+        entry.strokes.push(sanitizedStroke);
         this.broadcastRaw({
           type: "STROKE_ADDED",
           artistId: player.id,
-          stroke: msg.stroke,
+          stroke: sanitizedStroke,
+        });
+      }
+    }
+
+    // 3b. Active Broadcaster undoes their last stroke
+    if (msg.type === "UNDO_STROKE" && this.phase === "DRAWING") {
+      const entry = this.drawings.get(player.id);
+      if (entry && entry.strokes.length > 0) {
+        entry.strokes.pop();
+        this.broadcastRaw({
+          type: "STROKE_UNDONE",
+          artistId: player.id,
         });
       }
     }
@@ -344,7 +577,7 @@ export class GameRoom implements DurableObject {
       player.id === this.guesserId &&
       this.phase === "GUESSING" &&
       this.interceptorEmpAvailable &&
-      this.sessions.size >= 7
+      this.playersById.size >= 7
     ) {
       const target = this.drawings.get(String(msg.artistId || ""));
       if (target && !target.blockedByGuesser) {
@@ -352,7 +585,7 @@ export class GameRoom implements DurableObject {
         this.interceptorEmpAvailable = false;
 
         const unit = this.getPointUnit();
-        const broadcasterCount = Math.max(1, this.sessions.size - 1);
+        const broadcasterCount = Math.max(1, this.playersById.size - 1);
         const activeDrawings = Math.max(1, this.drawings.size);
         const jamPts = 0.5 * (broadcasterCount / activeDrawings) * unit;
         player.score = this.roundScore(player.score + jamPts);
@@ -380,7 +613,7 @@ export class GameRoom implements DurableObject {
 
       const isGuesser = player.id === this.guesserId;
       const unit = this.getPointUnit();
-      const broadcasterCount = Math.max(1, this.sessions.size - 1);
+      const broadcasterCount = Math.max(1, this.playersById.size - 1);
       const activeDrawings = Math.max(1, this.drawings.size);
 
       let stateChanged = false;
@@ -394,13 +627,11 @@ export class GameRoom implements DurableObject {
           matchedAny = true;
           if (isGuesser) {
             entry.blockedByGuesser = true;
-            // 0.5x scaled by Broadcaster-to-Drawing ratio and normalized to cipher length
             const jamPts = 0.5 * (broadcasterCount / activeDrawings) * unit;
             player.score = this.roundScore(player.score + jamPts);
             stateChanged = true;
           } else if (!entry.decodedByScorer) {
             entry.decodedByScorer = true;
-            // 1.0x normalized decoder bonus
             player.score = this.roundScore(player.score + 1.0 * unit);
             stateChanged = true;
           }
@@ -444,7 +675,10 @@ export class GameRoom implements DurableObject {
         if (diffs > 1) return false;
         if (guess.length > target.length) i++;
         else if (target.length > guess.length) j++;
-        else { i++; j++; }
+        else {
+          i++;
+          j++;
+        }
       } else {
         i++;
         j++;
@@ -459,9 +693,8 @@ export class GameRoom implements DurableObject {
     this.roundNumber += 1;
     this.drawings.clear();
 
-    const scorers = Array.from(this.sessions.values()).filter((p) => p.id !== this.guesserId);
-    // Cap at 2 drawings up to 8 players, 3 drawings for 9+ players
-    const maxArtists = this.sessions.size >= 9 ? Math.min(3, scorers.length) : Math.min(2, scorers.length);
+    const scorers = Array.from(this.playersById.values()).filter((p) => p.id !== this.guesserId);
+    const maxArtists = this.playersById.size >= 9 ? Math.min(3, scorers.length) : Math.min(2, scorers.length);
     const offset = ((this.roundNumber - 1) * maxArtists) % scorers.length;
 
     const chosenArtists: Player[] = [];
@@ -470,7 +703,12 @@ export class GameRoom implements DurableObject {
     }
 
     const currentLetter = this.secretWord[this.revealedCount - 1];
-    const prompts = getPromptsForLetter(currentLetter, chosenArtists.length, this.secretWord);
+    const prompts = getPromptsForLetter(
+      currentLetter,
+      chosenArtists.length,
+      this.secretWord,
+      this.usedWords
+    );
 
     chosenArtists.forEach((artist, idx) => {
       this.drawings.set(artist.id, {
@@ -495,8 +733,7 @@ export class GameRoom implements DurableObject {
   private startGuessingPhase() {
     this.clearTimer();
     this.phase = "GUESSING";
-    // Scale intercept window for larger rooms: 20s (3-5p), 24s (6-8p), 28s (9+p)
-    const totalPlayers = this.sessions.size;
+    const totalPlayers = this.playersById.size;
     const durationMs = totalPlayers >= 9 ? 28_000 : totalPlayers >= 6 ? 24_000 : 20_000;
     this.phaseEndsAt = Date.now() + durationMs;
     this.broadcastGameState();
@@ -511,11 +748,10 @@ export class GameRoom implements DurableObject {
     const unit = this.getPointUnit();
     let anySecured = false;
 
-    // Award 2.0x survival points to Broadcasters whose decoded sketches survived unjammed
     for (const d of this.drawings.values()) {
       if (d.decodedByScorer && !d.blockedByGuesser) {
         anySecured = true;
-        const artist = Array.from(this.sessions.values()).find((p) => p.id === d.artistId);
+        const artist = this.playersById.get(d.artistId);
         if (artist) {
           artist.score = this.roundScore(artist.score + 2.0 * unit);
         }
@@ -530,7 +766,6 @@ export class GameRoom implements DurableObject {
     } else {
       this.stuckRoundsOnLetter += 1;
       if (this.stuckRoundsOnLetter >= 2) {
-        // Anti-stalemate: force-reveal letter after 2 consecutive blocked rounds
         this.roundUnlockedLetter = true;
         this.forcedAdvance = true;
         this.stuckRoundsOnLetter = 0;
@@ -561,6 +796,8 @@ export class GameRoom implements DurableObject {
   private resetToLobby() {
     this.clearTimer();
     this.phase = "LOBBY";
+    this.legacyQueue = [];
+    this.legacyTotalRounds = 0;
     this.guesserId = null;
     this.secretWord = "";
     this.revealedCount = 0;
@@ -569,6 +806,7 @@ export class GameRoom implements DurableObject {
     this.stuckRoundsOnLetter = 0;
     this.forcedAdvance = false;
     this.interceptorEmpAvailable = true;
+    this.usedWords.clear();
     this.drawings.clear();
     this.broadcastGameState();
   }
@@ -585,7 +823,13 @@ export class GameRoom implements DurableObject {
   }
 
   private broadcastGameState() {
-    const playersList = Array.from(this.sessions.values());
+    const playersList = Array.from(this.playersById.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      isHost: p.isHost,
+      score: p.score,
+      connected: p.connected,
+    }));
     const revealedPrefix = this.secretWord.slice(0, this.revealedCount);
     const serverTime = Date.now();
 
@@ -616,6 +860,9 @@ export class GameRoom implements DurableObject {
         type: "GAME_STATE",
         serverTime,
         phase: this.phase,
+        gameMode: this.gameMode,
+        legacyRemaining: this.legacyQueue.length,
+        legacyTotalRounds: this.legacyTotalRounds,
         phaseEndsAt: this.phaseEndsAt,
         players: playersList,
         groupSize: this.groupSize,

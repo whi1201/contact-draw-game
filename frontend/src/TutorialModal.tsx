@@ -38,6 +38,15 @@ export function TutorialModal({ onClose }: TutorialModalProps) {
   const [drillSolved, setDrillSolved] = useState(false);
   const [demoSeconds, setDemoSeconds] = useState(30);
 
+  const dismissTutorial = () => {
+    try {
+      localStorage.setItem("bugged_seen_tutorial", "1");
+    } catch {
+      // Ignore storage errors in restricted private browsing modes
+    }
+    onClose();
+  };
+
   useEffect(() => {
     const timer = setInterval(() => {
       setDemoSeconds((prev) => (prev > 0 ? prev - 1 : 0));
@@ -69,7 +78,7 @@ export function TutorialModal({ onClose }: TutorialModalProps) {
           </span>
           <button
             className="bp-btn bp-btn-outline"
-            onClick={onClose}
+            onClick={dismissTutorial}
             style={{ padding: "5px 12px", fontSize: 12 }}
           >
             Skip Briefing ✕
@@ -113,6 +122,7 @@ export function TutorialModal({ onClose }: TutorialModalProps) {
               strokes={userStrokes}
               editable={true}
               onStrokeComplete={(stroke) => setUserStrokes((prev) => [...prev, stroke])}
+              onUndo={() => setUserStrokes((prev) => prev.slice(0, -1))}
               onClear={() => setUserStrokes([])}
             />
             <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
@@ -175,7 +185,7 @@ export function TutorialModal({ onClose }: TutorialModalProps) {
               <button className="bp-btn bp-btn-outline" onClick={() => setStep(2)} style={{ flex: 1 }}>
                 ← Back
               </button>
-              <button className="bp-btn" onClick={onClose} style={{ flex: 2 }}>
+              <button className="bp-btn" onClick={dismissTutorial} style={{ flex: 2 }}>
                 Enter Frequency Grid ✓
               </button>
             </div>
