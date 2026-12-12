@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { DrawingCanvas, type Stroke } from "./DrawingCanvas";
+import { TutorialModal } from "./TutorialModal";
 
 interface Player {
   id: string;
@@ -18,15 +19,19 @@ interface DrawingEntry {
 }
 
 interface GameState {
+  serverTime?: number;
   phase: "LOBBY" | "PICK_WORD" | "DRAWING" | "GUESSING" | "ROUND_RESULT" | "GAME_OVER";
   phaseEndsAt: number;
   players: Player[];
   groupSize: number;
+  isPublic?: boolean;
   guesserId: string | null;
   revealedPrefix: string;
   secretWord: string | null;
   roundNumber: number;
   roundUnlockedLetter: boolean;
+  forcedAdvance?: boolean;
+  interceptorEmpAvailable?: boolean;
   myPrompt: string | null;
   drawings: DrawingEntry[];
 }
@@ -44,9 +49,147 @@ function generateRoomCode() {
   return Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
 }
 
+function getHttpWorkerBase() {
+  const liveWorkerUrl = import.meta.env.VITE_WORKER_URL;
+  if (liveWorkerUrl) {
+    return liveWorkerUrl.replace(/^wss:/, "https:").replace(/^ws:/, "http:");
+  }
+  const host = window.location.host.replace("-5173", "-8787");
+  return `${window.location.protocol}//${host}`;
+}
+
+function buildShareText(gameState: GameState) {
+  const statusBlocks = gameState.drawings
+    .map((d) => (d.blockedByGuesser ? "🟥" : d.decodedByScorer ? "🟩" : "⬜"))
+    .join("");
+
+  return [
+    `📡 BUGGED // CIPHER CRACKED`,
+    `Cipher: ${gameState.secretWord} (${gameState.roundNumber} transmissions)`,
+    `Final Wave: ${statusBlocks || "🟩🟩🟩"}`,
+    `Play free: https://bugged-game.pages.dev`,
+  ].join("\n");
+}
+
+function downloadInterceptCard(gameState: GameState, topPlayerName: string) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 420;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // Blueprint background + grid
+  ctx.fillStyle = "#1d5ba6";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= canvas.width; x += 20) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= canvas.height; y += 20) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(canvas.width, y);
+    ctx.stroke();
+  }
+
+  // Outer schematic frame
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+
+  // Header text
+  ctx.fillStyle = "#7dd3fc";
+  ctx.font = "bold 14px monospace";
+  ctx.fillText("BUGGED // INTERCEPT REPORT", 40, 52);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 32px monospace";
+  ctx.fillText(`CIPHER: ${gameState.secretWord || "UNKNOWN"}`, 40, 92);
+
+  ctx.font = "16px monospace";
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillText(
+    `CRACKED IN ${gameState.roundNumber} TRANSMISSIONS  •  TOP OPERATOR: ${topPlayerName}`,
+    40,
+    122
+  );
+
+  // Featured sketch box
+  const featured =
+    gameState.drawings.find((d) => d.strokes.length > 0) || gameState.drawings[0];
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(40, 145, 260, 200);
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(40, 145, 260, 200);
+
+  if (featured) {
+    ctx.save();
+    ctx.translate(40, 145);
+    ctx.scale(260 / 300, 1);
+    for (const stroke of featured.strokes) {
+      if (stroke.points.length < 2) continue;
+      ctx.strokeStyle = stroke.color || "#0f172a";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Right-side sketch metadata & stamp
+    ctx.fillStyle = "#7dd3fc";
+    ctx.font = "bold 14px monospace";
+    ctx.fillText("FEATURED TRANSMISSION", 325, 175);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 22px monospace";
+    ctx.fillText(featured.prompt || "REDACTED", 325, 205);
+
+    ctx.font = "15px monospace";
+    ctx.fillText(`OPERATOR: ${featured.artistName}`, 325, 232);
+
+    const isJammed = featured.blockedByGuesser;
+    ctx.strokeStyle = isJammed ? "#f87171" : "#4ade80";
+    ctx.fillStyle = isJammed ? "#f87171" : "#4ade80";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(325, 255, 160, 38);
+    ctx.font = "bold 20px monospace";
+    ctx.fillText(isJammed ? "JAMMED" : "RECEIVED", 355, 281);
+  }
+
+  // Footer URL
+  ctx.fillStyle = "#7dd3fc";
+  ctx.font = "bold 16px monospace";
+  ctx.fillText("PLAY ONLINE: BUGGED-GAME.PAGES.DEV", 40, 382);
+
+  const link = document.createElement("a");
+  link.download = `bugged-${(gameState.secretWord || "report").toLowerCase()}.png`;
+  link.href = canvas.toDataURL("image/png");
+  link.click();
+}
+
 export default function App() {
+  const initialRoomParam =
+    new URLSearchParams(window.location.search)
+      .get("room")
+      ?.trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "")
+      .slice(0, 4) || "";
+
   const [name, setName] = useState("");
-  const [roomCode, setRoomCode] = useState("");
+  const [roomCode, setRoomCode] = useState(initialRoomParam);
+  const [invitedRoom, setInvitedRoom] = useState(initialRoomParam.length === 4 ? initialRoomParam : "");
   const [groupSize, setGroupSize] = useState(4);
   const [joinedRoom, setJoinedRoom] = useState<string | null>(null);
   const [myId, setMyId] = useState<string>("");
@@ -56,15 +199,23 @@ export default function App() {
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const [joiningPublic, setJoiningPublic] = useState(false);
+  const [showTutorial, setShowTutorial] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
+  const wsRef = useRef<WebSocket | null>(null);
+  const clockOffsetRef = useRef<number>(0);
+
+  // Live countdown timer corrected for device clock skew
   useEffect(() => {
     if (!gameState?.phaseEndsAt) {
       setSecondsLeft(0);
       return;
     }
     const updateClock = () => {
-      const remaining = Math.max(0, Math.ceil((gameState.phaseEndsAt - Date.now()) / 1000));
+      const adjustedNow = Date.now() + clockOffsetRef.current;
+      const remaining = Math.max(0, Math.ceil((gameState.phaseEndsAt - adjustedNow) / 1000));
       setSecondsLeft(remaining);
     };
     updateClock();
@@ -76,13 +227,22 @@ export default function App() {
     wsRef.current?.send(JSON.stringify(payload));
   };
 
-  const connectToRoom = (code: string, size?: number) => {
-    if (!name.trim()) return alert("Enter your callsign first!");
+  const connectToRoom = (
+    code: string,
+    options: { mode: "create" | "join"; size?: number; isPublic?: boolean }
+  ) => {
+    if (!name.trim()) {
+      setErrorMsg("Enter your callsign first!");
+      return;
+    }
 
+    const cleanCode = code.trim().toUpperCase();
     const params = new URLSearchParams({
-      room: code.toUpperCase(),
+      room: cleanCode,
+      mode: options.mode,
       name: name.trim(),
-      ...(size ? { size: String(size) } : {}),
+      ...(options.size ? { size: String(options.size) } : {}),
+      ...(options.isPublic ? { public: "1" } : {}),
     });
 
     const liveWorkerUrl = import.meta.env.VITE_WORKER_URL;
@@ -98,17 +258,23 @@ export default function App() {
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
-    ws.onopen = () => {
-      setJoinedRoom(code.toUpperCase());
-      setErrorMsg(null);
-    };
-
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data);
 
-      if (data.type === "WELCOME") setMyId(data.playerId);
+      if (data.type === "WELCOME") {
+        setMyId(data.playerId);
+        setJoinedRoom(cleanCode);
+        setInvitedRoom("");
+        setErrorMsg(null);
+        if (window.location.search) {
+          window.history.replaceState({}, "", "/");
+        }
+      }
 
       if (data.type === "GAME_STATE") {
+        if (typeof data.serverTime === "number") {
+          clockOffsetRef.current = data.serverTime - Date.now();
+        }
         setGameState((prev) => {
           if (prev?.phase !== data.phase) setFeed([]);
           return data;
@@ -153,7 +319,9 @@ export default function App() {
         ]);
       }
 
-      if (data.type === "ERROR") setErrorMsg(data.message);
+      if (data.type === "ERROR") {
+        setErrorMsg(data.message);
+      }
     };
 
     ws.onclose = () => {
@@ -162,10 +330,38 @@ export default function App() {
     };
   };
 
+  const handleJoinPublicQueue = async () => {
+    if (!name.trim()) {
+      setErrorMsg("Enter your callsign first!");
+      return;
+    }
+    setJoiningPublic(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${getHttpWorkerBase()}/public-match`);
+      const match = (await res.json()) as {
+        code: string;
+        mode: "create" | "join";
+        isPublic?: boolean;
+      };
+      connectToRoom(match.code, {
+        mode: match.mode,
+        size: 6,
+        isPublic: true,
+      });
+    } catch {
+      setErrorMsg("Unable to reach Public Frequency relay. Try again.");
+    } finally {
+      setJoiningPublic(false);
+    }
+  };
+
   // --- JOIN / CREATE SCREEN ---
   if (!joinedRoom || !gameState) {
     return (
       <div className="bp-container" style={{ maxWidth: 480 }}>
+        {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
+
         <div className="bp-header">
           <div>
             <h1 className="bp-title">BUGGED</h1>
@@ -173,8 +369,28 @@ export default function App() {
               VISUAL SIGNAL INTERCEPTION
             </div>
           </div>
-          <span className="bp-tag">REV 4.0</span>
+          <button
+            className="bp-btn bp-btn-outline"
+            onClick={() => setShowTutorial(true)}
+            style={{ padding: "6px 10px", fontSize: 11 }}
+          >
+            30s Briefing
+          </button>
         </div>
+
+        {errorMsg && (
+          <div
+            className="bp-card mono"
+            style={{
+              borderColor: "var(--bp-red)",
+              color: "var(--bp-red)",
+              padding: "12px 14px",
+              fontSize: 13,
+            }}
+          >
+            ⚠ {errorMsg}
+          </div>
+        )}
 
         <div className="bp-card">
           <span className="bp-card-label">OPERATOR ID</span>
@@ -184,13 +400,70 @@ export default function App() {
           <input
             className="bp-input"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (errorMsg) setErrorMsg(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && invitedRoom) {
+                connectToRoom(invitedRoom, { mode: "join" });
+              }
+            }}
             placeholder="e.g. ECHO-7"
           />
         </div>
 
+        {/* ONE-CLICK INVITE BANNER */}
+        {invitedRoom && (
+          <div className="bp-card" style={{ borderColor: "var(--bp-amber)" }}>
+            <span
+              className="bp-card-label"
+              style={{ borderColor: "var(--bp-amber)", color: "var(--bp-amber)" }}
+            >
+              INCOMING FREQUENCY INVITE
+            </span>
+            <p className="mono" style={{ fontSize: 13, marginTop: 0, marginBottom: 12 }}>
+              You were invited to frequency <strong>{invitedRoom}</strong>. Enter your callsign above to join.
+            </p>
+            <button
+              className="bp-btn"
+              onClick={() => connectToRoom(invitedRoom, { mode: "join" })}
+              style={{
+                width: "100%",
+                background: "var(--bp-amber)",
+                borderColor: "var(--bp-amber)",
+                color: "#1e1b09",
+              }}
+            >
+              Join Frequency {invitedRoom} →
+            </button>
+          </div>
+        )}
+
+        {/* PUBLIC FREQUENCY QUEUE */}
+        <div className="bp-card" style={{ borderColor: "var(--bp-cyan)" }}>
+          <span
+            className="bp-card-label"
+            style={{ borderColor: "var(--bp-cyan)", color: "var(--bp-cyan)" }}
+          >
+            OPEN CHANNEL // MATCHMAKING
+          </span>
+          <p className="mono" style={{ fontSize: 12, marginTop: 0, marginBottom: 12, opacity: 0.9 }}>
+            Jump directly into an active public frequency with other online operators.
+          </p>
+          <button
+            className="bp-btn"
+            disabled={joiningPublic}
+            onClick={handleJoinPublicQueue}
+            style={{ width: "100%", background: "var(--bp-cyan)", borderColor: "var(--bp-cyan)" }}
+          >
+            {joiningPublic ? "Scanning Frequencies..." : "Join Public Frequency"}
+          </button>
+        </div>
+
+        {/* PRIVATE FREQUENCY */}
         <div className="bp-card">
-          <span className="bp-card-label">NEW FREQUENCY</span>
+          <span className="bp-card-label">PRIVATE FREQUENCY</span>
           <label className="mono" style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
             SQUAD CAPACITY: <strong>{groupSize} OPERATORS</strong>
           </label>
@@ -204,19 +477,23 @@ export default function App() {
           />
           <button
             className="bp-btn"
-            onClick={() => connectToRoom(generateRoomCode(), groupSize)}
+            onClick={() => connectToRoom(generateRoomCode(), { mode: "create", size: groupSize })}
             style={{ width: "100%" }}
           >
-            Open New Frequency
+            Open Private Frequency
           </button>
         </div>
 
+        {/* DIRECT TUNE IN */}
         <div className="bp-card">
-          <span className="bp-card-label">TUNE IN</span>
+          <span className="bp-card-label">DIRECT TUNE IN</span>
           <input
             className="bp-input"
             value={roomCode}
-            onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+            onChange={(e) => {
+              setRoomCode(e.target.value.toUpperCase());
+              if (errorMsg) setErrorMsg(null);
+            }}
             maxLength={4}
             placeholder="4-LETTER FREQ"
             style={{ textAlign: "center", letterSpacing: 6, fontSize: 20, marginBottom: 12 }}
@@ -224,12 +501,15 @@ export default function App() {
           <button
             className="bp-btn bp-btn-outline"
             onClick={() => {
-              if (roomCode.trim().length !== 4) return alert("Enter a 4-letter frequency code!");
-              connectToRoom(roomCode.trim());
+              if (roomCode.trim().length !== 4) {
+                setErrorMsg("Enter a valid 4-letter frequency code!");
+                return;
+              }
+              connectToRoom(roomCode.trim(), { mode: "join" });
             }}
             style={{ width: "100%" }}
           >
-            Join Frequency
+            Tune Into Frequency
           </button>
         </div>
       </div>
@@ -249,13 +529,24 @@ export default function App() {
         <div className="bp-header">
           <div>
             <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
-              ACTIVE FREQUENCY
+              {gameState.isPublic ? "PUBLIC FREQUENCY" : "PRIVATE FREQUENCY"}
             </div>
             <div className="mono" style={{ fontSize: 34, fontWeight: 800, letterSpacing: 6 }}>
               {joinedRoom}
             </div>
           </div>
-          <span className="bp-tag">STANDBY</span>
+          <button
+            className="bp-btn"
+            onClick={() => {
+              const inviteUrl = `${window.location.origin}/?room=${joinedRoom}`;
+              navigator.clipboard.writeText(inviteUrl);
+              setCopiedInvite(true);
+              setTimeout(() => setCopiedInvite(false), 2000);
+            }}
+            style={{ padding: "8px 12px", fontSize: 12 }}
+          >
+            {copiedInvite ? "Copied Link ✓" : "Copy Invite Link"}
+          </button>
         </div>
 
         <div className="bp-card">
@@ -448,7 +739,7 @@ export default function App() {
     );
   }
 
-  // --- 4. GUESSING / INTERCEPT PHASE (20s) ---
+  // --- 4. GUESSING / INTERCEPT PHASE ---
   if (gameState.phase === "GUESSING") {
     const amIOnlyArtist = gameState.drawings.length === 1 && myDrawing;
 
@@ -488,7 +779,29 @@ export default function App() {
               <span className="bp-card-label">
                 {d.artistName} {d.prompt ? `// ${d.prompt}` : ""}
               </span>
-              <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8, minHeight: 26 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 8,
+                  minHeight: 26,
+                }}
+              >
+                {amIInterceptor &&
+                  gameState.interceptorEmpAvailable &&
+                  gameState.players.length >= 7 &&
+                  !d.blockedByGuesser && (
+                    <button
+                      className="bp-btn bp-btn-jam"
+                      onClick={() => sendAction({ type: "USE_EMP", artistId: d.artistId })}
+                      style={{ padding: "3px 8px", fontSize: 11 }}
+                    >
+                      ⚡ EMP Jam (1x)
+                    </button>
+                  )}
+
                 {d.blockedByGuesser ? (
                   <span className="stamp-jammed">JAMMED</span>
                 ) : d.decodedByScorer ? (
@@ -535,7 +848,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Live Intercept Log */}
         <div className="bp-card" style={{ marginTop: 14, padding: 12, maxHeight: 120, overflowY: "auto" }}>
           <span className="bp-card-label">FREQUENCY LOG</span>
           {feed.length === 0 ? (
@@ -575,20 +887,34 @@ export default function App() {
         <div
           className="bp-card"
           style={{
-            borderColor: gameState.roundUnlockedLetter ? "var(--bp-green)" : "var(--bp-red)",
+            borderColor: gameState.forcedAdvance
+              ? "var(--bp-amber)"
+              : gameState.roundUnlockedLetter
+              ? "var(--bp-green)"
+              : "var(--bp-red)",
           }}
         >
           <span className="bp-card-label">TRANSMISSION REPORT</span>
           <h2
             style={{
               margin: "6px 0 8px 0",
-              color: gameState.roundUnlockedLetter ? "var(--bp-green)" : "var(--bp-red)",
+              color: gameState.forcedAdvance
+                ? "var(--bp-amber)"
+                : gameState.roundUnlockedLetter
+                ? "var(--bp-green)"
+                : "var(--bp-red)",
             }}
           >
-            {gameState.roundUnlockedLetter ? "SIGNAL RECEIVED // CHARACTER UNLOCKED" : "ALL SIGNALS JAMMED"}
+            {gameState.forcedAdvance
+              ? "SIGNAL OVERRIDE // CHARACTER FORCE-UNLOCKED"
+              : gameState.roundUnlockedLetter
+              ? "SIGNAL RECEIVED // CHARACTER UNLOCKED"
+              : "ALL SIGNALS JAMMED"}
           </h2>
           <p className="mono" style={{ margin: 0, fontSize: 13 }}>
-            {gameState.roundUnlockedLetter
+            {gameState.forcedAdvance
+              ? `2-strike stalemate override. Advancing to character "${gameState.revealedPrefix.slice(-1)}".`
+              : gameState.roundUnlockedLetter
               ? `Next transmission locks onto character "${gameState.revealedPrefix.slice(-1)}".`
               : `Cipher blocked. Re-transmitting on character "${gameState.revealedPrefix.slice(-1)}".`}
           </p>
@@ -645,6 +971,28 @@ export default function App() {
         <p className="mono" style={{ fontSize: 13, opacity: 0.85 }}>
           Decoded in {gameState.roundNumber} transmissions
         </p>
+
+        {/* SHAREABLE INTERCEPT REPORT BUTTONS */}
+        <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+          <button
+            className="bp-btn"
+            onClick={() => {
+              navigator.clipboard.writeText(buildShareText(gameState));
+              setCopiedSummary(true);
+              setTimeout(() => setCopiedSummary(false), 2000);
+            }}
+            style={{ flex: 1, background: "var(--bp-cyan)", borderColor: "var(--bp-cyan)" }}
+          >
+            {copiedSummary ? "Copied Report ✓" : "Copy Text Report"}
+          </button>
+          <button
+            className="bp-btn bp-btn-outline"
+            onClick={() => downloadInterceptCard(gameState, sortedPlayers[0]?.name || "OPERATOR")}
+            style={{ flex: 1 }}
+          >
+            Save PNG Card
+          </button>
+        </div>
       </div>
 
       <div className="bp-card" style={{ textAlign: "left" }}>
