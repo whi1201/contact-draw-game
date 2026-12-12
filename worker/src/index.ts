@@ -1,4 +1,4 @@
-import { isCleanWord, getPromptsForLetter } from "./words";
+import { isCleanWord, getPromptsForLetter, getRandomCipherWord } from "./words";
 
 export interface Env {
   GAME_ROOMS: DurableObjectNamespace;
@@ -524,6 +524,16 @@ export class GameRoom implements DurableObject {
       this.interceptorEmpAvailable = true;
       this.startDrawingPhase();
     }
+
+    // 2b. Interceptor requests a random 6-9 letter cipher
+     if (msg.type === "RANDOM_CIPHER" && player.id === this.guesserId && this.phase === "PICK_WORD") {
+   ws.send(
+     JSON.stringify({
+       type: "CIPHER_SUGGESTION",
+       word: getRandomCipherWord(),
+     })
+   );
+ }
 
     // 3. Active Broadcaster streams a drawing stroke or fill action
     if (msg.type === "ADD_STROKE" && this.phase === "DRAWING") {

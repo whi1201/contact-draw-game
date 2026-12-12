@@ -68,6 +68,46 @@ interface FeedItem {
 
 type SoundEffect = "phase" | "receive" | "jam" | "tick" | "victory";
 
+const SOLO_DRILL_SKETCHES: { word: string; hint: string; strokes: Stroke[] }[] = [
+  {
+    word: "ROCKET",
+    hint: "Starts with R • Aerospace",
+    strokes: [
+      { color: "#0f172a", size: 4, points: [{ x: 150, y: 30 }, { x: 125, y: 85 }, { x: 125, y: 145 }, { x: 175, y: 145 }, { x: 175, y: 85 }, { x: 150, y: 30 }] },
+      { color: "#ef4444", size: 4, points: [{ x: 125, y: 120 }, { x: 100, y: 155 }, { x: 125, y: 145 }] },
+      { color: "#ef4444", size: 4, points: [{ x: 175, y: 120 }, { x: 200, y: 155 }, { x: 175, y: 145 }] },
+      { color: "#f97316", size: 4, points: [{ x: 135, y: 148 }, { x: 150, y: 180 }, { x: 165, y: 148 }] },
+    ],
+  },
+  {
+    word: "ANCHOR",
+    hint: "Starts with A • Maritime",
+    strokes: [
+      { color: "#0f172a", size: 4, points: [{ x: 150, y: 45 }, { x: 150, y: 155 }] },
+      { color: "#0f172a", size: 4, points: [{ x: 115, y: 75 }, { x: 185, y: 75 }] },
+      { color: "#3b82f6", size: 4, points: [{ x: 100, y: 125 }, { x: 120, y: 155 }, { x: 150, y: 160 }, { x: 180, y: 155 }, { x: 200, y: 125 }] },
+    ],
+  },
+  {
+    word: "CROWN",
+    hint: "Starts with C • Royalty",
+    strokes: [
+      { color: "#eab308", size: 5, points: [{ x: 85, y: 145 }, { x: 85, y: 75 }, { x: 120, y: 110 }, { x: 150, y: 65 }, { x: 180, y: 110 }, { x: 215, y: 75 }, { x: 215, y: 145 }, { x: 85, y: 145 }] },
+    ],
+  },
+  {
+    word: "HOURGLASS",
+    hint: "Starts with H • Timepiece",
+    strokes: [
+      { color: "#0f172a", size: 4, points: [{ x: 105, y: 40 }, { x: 195, y: 40 }] },
+      { color: "#0f172a", size: 4, points: [{ x: 105, y: 160 }, { x: 195, y: 160 }] },
+      { color: "#3b82f6", size: 4, points: [{ x: 115, y: 42 }, { x: 185, y: 158 }] },
+      { color: "#3b82f6", size: 4, points: [{ x: 185, y: 42 }, { x: 115, y: 158 }] },
+      { color: "#eab308", size: 4, points: [{ x: 130, y: 152 }, { x: 150, y: 130 }, { x: 170, y: 152 }] },
+    ],
+  },
+];
+
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   return Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
@@ -80,6 +120,16 @@ function getHttpWorkerBase() {
   }
   const host = window.location.host.replace("-5173", "-8787");
   return `${window.location.protocol}//${host}`;
+}
+
+function triggerHaptic(pattern: number | number[]) {
+  try {
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Ignore unsupported browsers
+  }
 }
 
 function buildShareText(gameState: GameState) {
@@ -226,6 +276,10 @@ export default function App() {
       return false;
     }
   });
+  const [showScoreDrawer, setShowScoreDrawer] = useState(false);
+  const [soloDrillIndex, setSoloDrillIndex] = useState<number | null>(null);
+  const [soloDrillInput, setSoloDrillInput] = useState("");
+  const [soloDrillSolved, setSoloDrillSolved] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string>("");
@@ -256,8 +310,13 @@ export default function App() {
     }
   }, [muted]);
 
-  // Synthesized Web Audio Radio / Telemetry Sound Engine
+  // Synthesized Web Audio Radio + Mobile Haptic Feedback Engine
   const playSfx = useCallback((type: SoundEffect) => {
+    if (type === "tick") triggerHaptic(20);
+    else if (type === "receive") triggerHaptic([35, 30, 50]);
+    else if (type === "jam") triggerHaptic(90);
+    else if (type === "victory") triggerHaptic([50, 40, 50, 40, 100]);
+
     if (mutedRef.current) return;
     try {
       const AudioCtx =
@@ -458,9 +517,17 @@ export default function App() {
         playSfx("phase");
       }
 
+      if (data.type === "CIPHER_SUGGESTION" && data.word) {
+        setWordInput(data.word);
+        setErrorMsg(null);
+      }
+
       if (data.type === "GAME_STATE") {
         if (typeof data.serverTime === "number") {
           clockOffsetRef.current = data.serverTime - Date.now();
+        }
+        if (data.phase !== "LOBBY") {
+          setSoloDrillIndex(null);
         }
         setGameState((prev) => {
           if (prev?.phase !== data.phase) {
@@ -772,6 +839,9 @@ export default function App() {
 
   // --- 1. LOBBY PHASE ---
   if (gameState.phase === "LOBBY") {
+    const missingCount = Math.max(0, 3 - gameState.players.length);
+    const activeDrill = soloDrillIndex !== null ? SOLO_DRILL_SKETCHES[soloDrillIndex] : null;
+
     return (
       <div className="bp-container" style={{ maxWidth: 480 }}>
         <div className="bp-header">
@@ -829,6 +899,22 @@ export default function App() {
             ))}
           </ul>
 
+          {missingCount > 0 && (
+            <div
+              className="mono"
+              style={{
+                padding: "10px 12px",
+                marginTop: 8,
+                background: "rgba(125, 211, 252, 0.12)",
+                border: "1px dashed var(--bp-cyan)",
+                fontSize: 12,
+                textAlign: "center",
+              }}
+            >
+              Awaiting <strong>{missingCount}</strong> more operator{missingCount > 1 ? "s" : ""} to unlock transmission...
+            </div>
+          )}
+
           {amIHost ? (
             <div style={{ marginTop: 14 }}>
               <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
@@ -854,7 +940,7 @@ export default function App() {
                 style={{ fontSize: 11, opacity: 0.85, margin: "0 0 10px 0", textAlign: "center" }}
               >
                 {selectedMode === "legacy"
-                  ? `Everyone plays Interceptor once (${gameState.players.length} ciphers total). Highest cumulative score wins.`
+                  ? `Everyone plays Interceptor once (${Math.max(3, gameState.players.length)} ciphers total). Highest cumulative score wins.`
                   : "Single cipher match with one random Interceptor."}
               </p>
               <button
@@ -863,7 +949,7 @@ export default function App() {
                 onClick={() => sendAction({ type: "START_GAME", gameMode: selectedMode })}
                 style={{ width: "100%" }}
               >
-                {gameState.players.length < 3 ? "Awaiting 3+ Operators..." : "Initiate Transmission"}
+                {gameState.players.length < 3 ? `Awaiting ${missingCount} More Operator${missingCount > 1 ? "s" : ""}...` : "Initiate Transmission"}
               </button>
             </div>
           ) : (
@@ -872,6 +958,110 @@ export default function App() {
             </p>
           )}
         </div>
+
+        {/* SOLO WARMUP DRILL WHILE WAITING IN LOBBY */}
+        {missingCount > 0 && (
+          <div className="bp-card" style={{ borderColor: "var(--bp-amber)" }}>
+            <span
+              className="bp-card-label"
+              style={{ borderColor: "var(--bp-amber)", color: "var(--bp-amber)" }}
+            >
+              STANDBY TRAINING SIMULATOR
+            </span>
+            {!activeDrill ? (
+              <div style={{ textAlign: "center" }}>
+                <p className="mono" style={{ fontSize: 12, marginTop: 0, marginBottom: 12, opacity: 0.9 }}>
+                  Warm up your decoding speed while waiting for operators to tune in.
+                </p>
+                <button
+                  type="button"
+                  className="bp-btn bp-btn-outline"
+                  onClick={() => {
+                    setSoloDrillIndex(0);
+                    setSoloDrillInput("");
+                    setSoloDrillSolved(false);
+                  }}
+                  style={{ width: "100%" }}
+                >
+                  🎯 Launch Solo Intercept Drill
+                </button>
+              </div>
+            ) : (
+              <div>
+                <div
+                  className="mono"
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontSize: 12,
+                    marginBottom: 8,
+                    color: "var(--bp-cyan)",
+                  }}
+                >
+                  <span>{activeDrill.hint}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSoloDrillIndex(null)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "var(--bp-white)",
+                      cursor: "pointer",
+                      fontSize: 12,
+                    }}
+                  >
+                    Close ✕
+                  </button>
+                </div>
+
+                <div style={{ position: "relative", marginBottom: 10 }}>
+                  {soloDrillSolved && (
+                    <div style={{ position: "absolute", top: 10, right: 10, zIndex: 5 }}>
+                      <span className="stamp-received">RECEIVED!</span>
+                    </div>
+                  )}
+                  <DrawingCanvas strokes={activeDrill.strokes} editable={false} />
+                </div>
+
+                {!soloDrillSolved ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (soloDrillInput.trim().toUpperCase() === activeDrill.word) {
+                        setSoloDrillSolved(true);
+                        playSfx("receive");
+                      }
+                    }}
+                    style={{ display: "flex", gap: 8 }}
+                  >
+                    <input
+                      className="bp-input"
+                      value={soloDrillInput}
+                      onChange={(e) => setSoloDrillInput(e.target.value.toUpperCase())}
+                      placeholder="Decode sketch word..."
+                    />
+                    <button type="submit" className="bp-btn bp-btn-receive">
+                      Decode
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="bp-btn"
+                    onClick={() => {
+                      setSoloDrillIndex((prev) => ((prev ?? 0) + 1) % SOLO_DRILL_SKETCHES.length);
+                      setSoloDrillInput("");
+                      setSoloDrillSolved(false);
+                    }}
+                    style={{ width: "100%" }}
+                  >
+                    Next Practice Signal →
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -911,16 +1101,27 @@ export default function App() {
                   ⚠ {errorMsg}
                 </p>
               )}
-              <button
-                className="bp-btn"
-                onClick={() => {
-                  sendAction({ type: "SUBMIT_SECRET_WORD", word: wordInput });
-                  setWordInput("");
-                }}
-                style={{ width: "100%", marginTop: 16 }}
-              >
-                Encrypt Cipher
-              </button>
+              <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="bp-btn bp-btn-outline"
+                  onClick={() => sendAction({ type: "RANDOM_CIPHER" })}
+                  style={{ flex: 1, fontSize: 12 }}
+                >
+                  🎲 Random Cipher
+                </button>
+                <button
+                  type="button"
+                  className="bp-btn"
+                  onClick={() => {
+                    sendAction({ type: "SUBMIT_SECRET_WORD", word: wordInput });
+                    setWordInput("");
+                  }}
+                  style={{ flex: 2 }}
+                >
+                  Encrypt Cipher
+                </button>
+              </div>
             </>
           ) : (
             <>
@@ -936,43 +1137,90 @@ export default function App() {
     );
   }
 
-  // --- Shared Blueprint Header for Active Phases ---
+  // --- Shared Blueprint Header + Live Scoreboard Drawer for Active Phases ---
   const displayChars = amIInterceptor
     ? (gameState.secretWord || "").split("")
     : [...gameState.revealedPrefix.split(""), "?"];
 
+  const liveSortedPlayers = [...gameState.players].sort((a, b) => b.score - a.score);
+
   const TopHeader = (
-    <div className="bp-header">
-      <div>
-        <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)", letterSpacing: 1 }}>
-          {amIInterceptor ? "TARGET CIPHER" : "DECODED CIPHER STREAM"}
+    <div>
+      <div className="bp-header" style={{ marginBottom: showScoreDrawer ? 8 : 16 }}>
+        <div>
+          <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)", letterSpacing: 1 }}>
+            {amIInterceptor ? "TARGET CIPHER" : "DECODED CIPHER STREAM"}
+          </div>
+          <div className="cipher-slots" style={{ justifyContent: "flex-start", margin: "6px 0 0 0" }}>
+            {displayChars.map((ch, idx) => (
+              <div key={idx} className="cipher-box" style={{ width: 34, height: 40, fontSize: 18 }}>
+                {ch}
+              </div>
+            ))}
+          </div>
         </div>
-        <div className="cipher-slots" style={{ justifyContent: "flex-start", margin: "6px 0 0 0" }}>
-          {displayChars.map((ch, idx) => (
-            <div key={idx} className="cipher-box" style={{ width: 34, height: 40, fontSize: 18 }}>
-              {ch}
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button
+            type="button"
+            className="bp-btn bp-btn-outline"
+            onClick={() => setShowScoreDrawer((s) => !s)}
+            title="Toggle Live Standings"
+            style={{ padding: "6px 9px", fontSize: 11 }}
+          >
+            🏆 {me?.score ?? 0}
+          </button>
+          {MuteButton}
+          <div style={{ textAlign: "right" }}>
+            <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
+              WINDOW
+            </div>
+            <div
+              className="mono"
+              style={{
+                fontSize: 28,
+                fontWeight: 800,
+                color: secondsLeft <= 5 ? "var(--bp-red)" : "var(--bp-white)",
+              }}
+            >
+              {secondsLeft}s
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Collapsible Live Standings Drawer */}
+      {showScoreDrawer && (
+        <div
+          className="bp-card mono"
+          style={{
+            padding: "10px 12px",
+            marginBottom: 14,
+            borderColor: "var(--bp-amber)",
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6, color: "var(--bp-amber)" }}>
+            <strong>LIVE OPERATOR STANDINGS</strong>
+            <span>{gameState.gameMode === "legacy" ? "LEGACY SERIES" : "QUICK CIPHER"}</span>
+          </div>
+          {liveSortedPlayers.map((p, idx) => (
+            <div
+              key={p.id}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                padding: "3px 0",
+                borderTop: idx > 0 ? "1px solid rgba(255,255,255,0.15)" : "none",
+              }}
+            >
+              <span>
+                #{idx + 1} {p.name} {p.id === gameState.guesserId ? "[INT]" : ""}
+              </span>
+              <strong>{p.score} PTS</strong>
             </div>
           ))}
         </div>
-      </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        {MuteButton}
-        <div style={{ textAlign: "right" }}>
-          <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
-            WINDOW
-          </div>
-          <div
-            className="mono"
-            style={{
-              fontSize: 28,
-              fontWeight: 800,
-              color: secondsLeft <= 5 ? "var(--bp-red)" : "var(--bp-white)",
-            }}
-          >
-            {secondsLeft}s
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   );
 

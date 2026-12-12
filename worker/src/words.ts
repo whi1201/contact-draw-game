@@ -115,3 +115,15 @@ export function getPromptsForLetter(
   chosen.forEach((word) => usedHistory.add(word));
   return chosen;
 }
+
+export function getRandomCipherWord(): string {
+  const candidates: string[] = [];
+  for (const list of Object.values(DRAWABLE_WORDS)) {
+    for (const word of list) {
+      if (word.length >= 6 && word.length <= 9 && isCleanWord(word)) {
+        candidates.push(word);
+      }
+    }
+  }
+  return candidates[Math.floor(Math.random() * candidates.length)] || "SATELLITE";
+}
