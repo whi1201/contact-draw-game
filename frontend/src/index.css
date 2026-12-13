@@ -1,32 +1,48 @@
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Space+Grotesk:wght@500;700&display=swap');
 
-html,
-body {
-  overscroll-behavior: none;
-  touch-action: manipulation;
-}
-
-:root {
+:root,
+html[data-theme="light"] {
   --bp-blue: #1d5ba6;
   --bp-blue-light: #276ec2;
   --bp-blue-dark: #133f78;
   --bp-grid-minor: rgba(255, 255, 255, 0.08);
   --bp-grid-major: rgba(255, 255, 255, 0.18);
   --bp-white: #ffffff;
-  --bp-panel: rgba(19, 63, 120, 0.65);
+  --bp-panel: rgba(19, 63, 120, 0.72);
   --bp-cyan: #7dd3fc;
   --bp-amber: #fbbf24;
   --bp-red: #f87171;
   --bp-green: #4ade80;
+  --bp-input-bg: rgba(255, 255, 255, 0.12);
+  --bp-shadow: rgba(255, 255, 255, 0.25);
+}
+
+html[data-theme="dark"] {
+  --bp-blue: #090d16;
+  --bp-blue-light: #1e293b;
+  --bp-blue-dark: #020617;
+  --bp-grid-minor: rgba(56, 189, 248, 0.05);
+  --bp-grid-major: rgba(56, 189, 248, 0.12);
+  --bp-white: #e2e8f0;
+  --bp-panel: rgba(15, 23, 42, 0.88);
+  --bp-cyan: #38bdf8;
+  --bp-amber: #f59e0b;
+  --bp-red: #ef4444;
+  --bp-green: #22c55e;
+  --bp-input-bg: rgba(2, 6, 23, 0.85);
+  --bp-shadow: rgba(56, 189, 248, 0.18);
 }
 
 * {
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
   min-height: 100vh;
+  overscroll-behavior: none;
+  touch-action: manipulation;
   font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
   color: var(--bp-white);
   background-color: var(--bp-blue);
@@ -36,6 +52,7 @@ body {
     linear-gradient(to right, var(--bp-grid-minor) 1px, transparent 1px),
     linear-gradient(to bottom, var(--bp-grid-minor) 1px, transparent 1px);
   background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .mono {
@@ -56,7 +73,8 @@ body {
   background: var(--bp-panel);
   padding: 14px 20px;
   margin-bottom: 20px;
-  box-shadow: 4px 4px 0px rgba(255, 255, 255, 0.25);
+  box-shadow: 4px 4px 0px var(--bp-shadow);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .bp-title {
@@ -86,6 +104,7 @@ body {
   padding: 20px;
   margin-bottom: 18px;
   position: relative;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .bp-card-label {
@@ -99,10 +118,11 @@ body {
   font-size: 0.72rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .bp-input {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--bp-input-bg);
   border: 2px solid var(--bp-white);
   color: var(--bp-white);
   padding: 10px 14px;
@@ -110,14 +130,15 @@ body {
   font-size: 1rem;
   outline: none;
   width: 100%;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .bp-input::placeholder {
-  color: rgba(255, 255, 255, 0.6);
+  color: rgba(255, 255, 255, 0.45);
 }
 
 .bp-input:focus {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(125, 211, 252, 0.14);
   border-color: var(--bp-cyan);
 }
 
@@ -138,6 +159,7 @@ body {
 .bp-btn:hover:not(:disabled) {
   background: var(--bp-cyan);
   border-color: var(--bp-cyan);
+  color: #020617;
   transform: translate(-1px, -1px);
 }
 
@@ -153,7 +175,7 @@ body {
 }
 
 .bp-btn-outline:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(125, 211, 252, 0.16);
   color: var(--bp-white);
 }
 
@@ -169,6 +191,40 @@ body {
   color: #052e16;
 }
 
+.settings-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 230px;
+  background: var(--bp-blue);
+  border: 2px solid var(--bp-white);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  padding: 10px;
+  z-index: 900;
+  display: grid;
+  gap: 8px;
+}
+
+.settings-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: var(--bp-white);
+  padding: 8px 10px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.settings-item:hover {
+  border-color: var(--bp-cyan);
+  background: rgba(125, 211, 252, 0.14);
+}
+
 .cipher-slots {
   display: flex;
   gap: 8px;
@@ -181,7 +237,7 @@ body {
   width: 42px;
   height: 48px;
   border: 2px solid var(--bp-white);
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;

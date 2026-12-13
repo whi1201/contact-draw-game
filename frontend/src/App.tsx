@@ -1,6 +1,11 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { DrawingCanvas, type Stroke } from "./DrawingCanvas";
+import { DrawingCanvas } from "./DrawingCanvas";
 import { TutorialModal } from "./TutorialModal";
+import { SettingsDropdown } from "./components/SettingsDropdown";
+import { LobbyView } from "./components/LobbyView";
+import { playRadioSfx } from "./utils/audio";
+import { buildShareText, downloadInterceptCard } from "./utils/exportCard";
+import type { GameState, FeedItem, SoundEffect } from "./types";
 
 declare global {
   interface Window {
@@ -20,94 +25,6 @@ declare global {
   }
 }
 
-interface Player {
-  id: string;
-  name: string;
-  isHost: boolean;
-  score: number;
-  connected?: boolean;
-}
-
-interface DrawingEntry {
-  artistId: string;
-  artistName: string;
-  strokes: Stroke[];
-  decodedByScorer: boolean;
-  blockedByGuesser: boolean;
-  prompt: string | null;
-}
-
-interface GameState {
-  serverTime?: number;
-  phase: "LOBBY" | "PICK_WORD" | "DRAWING" | "GUESSING" | "ROUND_RESULT" | "GAME_OVER";
-  gameMode?: "single" | "legacy";
-  legacyRemaining?: number;
-  legacyTotalRounds?: number;
-  phaseEndsAt: number;
-  players: Player[];
-  groupSize: number;
-  isPublic?: boolean;
-  guesserId: string | null;
-  revealedPrefix: string;
-  secretWord: string | null;
-  roundNumber: number;
-  roundUnlockedLetter: boolean;
-  forcedAdvance?: boolean;
-  interceptorEmpAvailable?: boolean;
-  myPrompt: string | null;
-  drawings: DrawingEntry[];
-}
-
-interface FeedItem {
-  id: string;
-  playerName: string;
-  isGuesser: boolean;
-  text: string;
-  highlight: boolean;
-}
-
-type SoundEffect = "phase" | "receive" | "jam" | "tick" | "victory";
-
-const SOLO_DRILL_SKETCHES: { word: string; hint: string; strokes: Stroke[] }[] = [
-  {
-    word: "ROCKET",
-    hint: "Starts with R • Aerospace",
-    strokes: [
-      { color: "#0f172a", size: 4, points: [{ x: 150, y: 30 }, { x: 125, y: 85 }, { x: 125, y: 145 }, { x: 175, y: 145 }, { x: 175, y: 85 }, { x: 150, y: 30 }] },
-      { color: "#ef4444", size: 4, points: [{ x: 125, y: 120 }, { x: 100, y: 155 }, { x: 125, y: 145 }] },
-      { color: "#ef4444", size: 4, points: [{ x: 175, y: 120 }, { x: 200, y: 155 }, { x: 175, y: 145 }] },
-      { color: "#f97316", size: 4, points: [{ x: 135, y: 148 }, { x: 150, y: 180 }, { x: 165, y: 148 }] },
-    ],
-  },
-  {
-    word: "ANCHOR",
-    hint: "Starts with A • Maritime",
-    strokes: [
-      { color: "#0f172a", size: 4, points: [{ x: 150, y: 45 }, { x: 150, y: 155 }] },
-      { color: "#0f172a", size: 4, points: [{ x: 115, y: 75 }, { x: 185, y: 75 }] },
-      { color: "#3b82f6", size: 4, points: [{ x: 100, y: 125 }, { x: 120, y: 155 }, { x: 150, y: 160 }, { x: 180, y: 155 }, { x: 200, y: 125 }] },
-    ],
-  },
-  {
-    word: "CROWN",
-    hint: "Starts with C • Royalty",
-    strokes: [
-      { color: "#eab308", size: 5, points: [{ x: 85, y: 145 }, { x: 85, y: 75 }, { x: 120, y: 110 }, { x: 150, y: 65 }, { x: 180, y: 110 }, { x: 215, y: 75 }, { x: 215, y: 145 }, { x: 85, y: 145 }] },
-    ],
-  },
-  {
-    word: "HOURGLASS",
-    hint: "Starts with H • Timepiece",
-    strokes: [
-      { color: "#0f172a", size: 4, points: [{ x: 105, y: 40 }, { x: 195, y: 40 }] },
-      { color: "#0f172a", size: 4, points: [{ x: 105, y: 160 }, { x: 195, y: 160 }] },
-      { color: "#3b82f6", size: 4, points: [{ x: 115, y: 42 }, { x: 185, y: 158 }] },
-      { color: "#3b82f6", size: 4, points: [{ x: 185, y: 42 }, { x: 115, y: 158 }] },
-      { color: "#eab308", size: 4, points: [{ x: 130, y: 152 }, { x: 150, y: 130 }, { x: 170, y: 152 }] },
-    ],
-  },
-];
-
 function generateRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   return Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
@@ -120,130 +37,6 @@ function getHttpWorkerBase() {
   }
   const host = window.location.host.replace("-5173", "-8787");
   return `${window.location.protocol}//${host}`;
-}
-
-function triggerHaptic(pattern: number | number[]) {
-  try {
-    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-      navigator.vibrate(pattern);
-    }
-  } catch {
-    // Ignore unsupported browsers
-  }
-}
-
-function buildShareText(gameState: GameState) {
-  const statusBlocks = gameState.drawings
-    .map((d) => (d.blockedByGuesser ? "🟥" : d.decodedByScorer ? "🟩" : "⬜"))
-    .join("");
-
-  return [
-    `📡 BUGGED // CIPHER CRACKED`,
-    `Cipher: ${gameState.secretWord} (${gameState.roundNumber} transmissions)`,
-    `Final Wave: ${statusBlocks || "🟩🟩🟩"}`,
-    `Play free: https://bugged-game.pages.dev`,
-  ].join("\n");
-}
-
-function downloadInterceptCard(gameState: GameState, topPlayerName: string) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 640;
-  canvas.height = 420;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  ctx.fillStyle = "#1d5ba6";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = "rgba(255,255,255,0.12)";
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= canvas.width; x += 20) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, canvas.height);
-    ctx.stroke();
-  }
-  for (let y = 0; y <= canvas.height; y += 20) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(canvas.width, y);
-    ctx.stroke();
-  }
-
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
-
-  ctx.fillStyle = "#7dd3fc";
-  ctx.font = "bold 14px monospace";
-  ctx.fillText("BUGGED // INTERCEPT REPORT", 40, 52);
-
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 32px monospace";
-  ctx.fillText(`CIPHER: ${gameState.secretWord || "UNKNOWN"}`, 40, 92);
-
-  ctx.font = "16px monospace";
-  ctx.fillStyle = "#e2e8f0";
-  ctx.fillText(
-    `CRACKED IN ${gameState.roundNumber} TRANSMISSIONS  •  TOP OPERATOR: ${topPlayerName}`,
-    40,
-    122
-  );
-
-  const featured =
-    gameState.drawings.find((d) => d.strokes.length > 0) || gameState.drawings[0];
-
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(40, 145, 260, 200);
-  ctx.strokeStyle = "#0f172a";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(40, 145, 260, 200);
-
-  if (featured) {
-    ctx.save();
-    ctx.translate(40, 145);
-    ctx.scale(260 / 300, 1);
-    for (const stroke of featured.strokes) {
-      if (stroke.tool === "fill" || stroke.points.length < 2) continue;
-      ctx.strokeStyle = stroke.color || "#0f172a";
-      ctx.lineWidth = stroke.size || 3;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
-      for (let i = 1; i < stroke.points.length; i++) {
-        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    ctx.fillStyle = "#7dd3fc";
-    ctx.font = "bold 14px monospace";
-    ctx.fillText("FEATURED TRANSMISSION", 325, 175);
-
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 22px monospace";
-    ctx.fillText(featured.prompt || "REDACTED", 325, 205);
-
-    ctx.font = "15px monospace";
-    ctx.fillText(`OPERATOR: ${featured.artistName}`, 325, 232);
-
-    const isJammed = featured.blockedByGuesser;
-    ctx.strokeStyle = isJammed ? "#f87171" : "#4ade80";
-    ctx.fillStyle = isJammed ? "#f87171" : "#4ade80";
-    ctx.lineWidth = 3;
-    ctx.strokeRect(325, 255, 160, 38);
-    ctx.font = "bold 20px monospace";
-    ctx.fillText(isJammed ? "JAMMED" : "RECEIVED", 355, 281);
-  }
-
-  ctx.fillStyle = "#7dd3fc";
-  ctx.font = "bold 16px monospace";
-  ctx.fillText("PLAY ONLINE: BUGGED-GAME.PAGES.DEV", 40, 382);
-
-  const link = document.createElement("a");
-  link.download = `bugged-${(gameState.secretWord || "report").toLowerCase()}.png`;
-  link.href = canvas.toDataURL("image/png");
-  link.click();
 }
 
 export default function App() {
@@ -277,10 +70,13 @@ export default function App() {
     }
   });
   const [showScoreDrawer, setShowScoreDrawer] = useState(false);
-  const [soloDrillIndex, setSoloDrillIndex] = useState<number | null>(null);
-  const [soloDrillInput, setSoloDrillInput] = useState("");
-  const [soloDrillSolved, setSoloDrillSolved] = useState(false);
-  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      return localStorage.getItem("bugged_theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string>("");
   const [muted, setMuted] = useState(() => {
@@ -302,6 +98,16 @@ export default function App() {
   const lastTickSecondRef = useRef<number>(-1);
 
   useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    document.body.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("bugged_theme", theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
     mutedRef.current = muted;
     try {
       localStorage.setItem("bugged_muted", muted ? "1" : "0");
@@ -310,81 +116,10 @@ export default function App() {
     }
   }, [muted]);
 
-  // Synthesized Web Audio Radio + Mobile Haptic Feedback Engine
   const playSfx = useCallback((type: SoundEffect) => {
-    if (type === "tick") triggerHaptic(20);
-    else if (type === "receive") triggerHaptic([35, 30, 50]);
-    else if (type === "jam") triggerHaptic(90);
-    else if (type === "victory") triggerHaptic([50, 40, 50, 40, 100]);
-
-    if (mutedRef.current) return;
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioCtx();
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === "suspended") {
-        ctx.resume();
-      }
-
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      if (type === "tick") {
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(880, now);
-        gain.gain.setValueAtTime(0.05, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-        osc.start(now);
-        osc.stop(now + 0.06);
-      } else if (type === "phase") {
-        osc.type = "triangle";
-        osc.frequency.setValueAtTime(520, now);
-        osc.frequency.setValueAtTime(780, now + 0.08);
-        gain.gain.setValueAtTime(0.08, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-        osc.start(now);
-        osc.stop(now + 0.18);
-      } else if (type === "receive") {
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(587.33, now);
-        osc.frequency.setValueAtTime(880, now + 0.09);
-        gain.gain.setValueAtTime(0.11, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-        osc.start(now);
-        osc.stop(now + 0.28);
-      } else if (type === "jam") {
-        osc.type = "sawtooth";
-        osc.frequency.setValueAtTime(175, now);
-        osc.frequency.linearRampToValueAtTime(95, now + 0.26);
-        gain.gain.setValueAtTime(0.11, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-        osc.start(now);
-        osc.stop(now + 0.28);
-      } else if (type === "victory") {
-        const notes = [523.25, 659.25, 783.99, 1046.5];
-        osc.type = "triangle";
-        notes.forEach((freq, idx) => {
-          osc.frequency.setValueAtTime(freq, now + idx * 0.1);
-        });
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
-        osc.start(now);
-        osc.stop(now + 0.52);
-      }
-    } catch {
-      // Ignore audio autoplay restrictions
-    }
+    playRadioSfx(type, mutedRef.current, audioCtxRef);
   }, []);
 
-  // Render Cloudflare Turnstile widget on home screen when site key is configured
   useEffect(() => {
     const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
     if (!siteKey || joinedRoom) return;
@@ -411,7 +146,6 @@ export default function App() {
     };
   }, [joinedRoom]);
 
-  // Live countdown timer + final-5-second warning ticks
   useEffect(() => {
     if (!gameState?.phaseEndsAt) {
       setSecondsLeft(0);
@@ -438,7 +172,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, [gameState?.phaseEndsAt, gameState?.phase, playSfx]);
 
-  // Auto-reconnect when mobile user returns to browser tab within 15s grace window
   useEffect(() => {
     const handleVisibility = () => {
       if (
@@ -525,9 +258,6 @@ export default function App() {
       if (data.type === "GAME_STATE") {
         if (typeof data.serverTime === "number") {
           clockOffsetRef.current = data.serverTime - Date.now();
-        }
-        if (data.phase !== "LOBBY") {
-          setSoloDrillIndex(null);
         }
         setGameState((prev) => {
           if (prev?.phase !== data.phase) {
@@ -654,15 +384,14 @@ export default function App() {
     }
   };
 
-  const MuteButton = (
-    <button
-      className="bp-btn bp-btn-outline"
-      onClick={() => setMuted((m) => !m)}
-      title={muted ? "Unmute Radio Audio" : "Mute Radio Audio"}
-      style={{ padding: "6px 10px", fontSize: 12 }}
-    >
-      {muted ? "🔇" : "🔊"}
-    </button>
+  const settingsMenu = (
+    <SettingsDropdown
+      theme={theme}
+      onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+      muted={muted}
+      onToggleMuted={() => setMuted((m) => !m)}
+      onOpenTutorial={() => setShowTutorial(true)}
+    />
   );
 
   // --- JOIN / CREATE SCREEN ---
@@ -678,16 +407,7 @@ export default function App() {
               VISUAL SIGNAL INTERCEPTION
             </div>
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
-            {MuteButton}
-            <button
-              className="bp-btn bp-btn-outline"
-              onClick={() => setShowTutorial(true)}
-              style={{ padding: "6px 10px", fontSize: 11 }}
-            >
-              30s Briefing
-            </button>
-          </div>
+          {settingsMenu}
         </div>
 
         {errorMsg && (
@@ -700,7 +420,7 @@ export default function App() {
               fontSize: 13,
             }}
           >
-            ⚠ {errorMsg}
+            [!] {errorMsg}
           </div>
         )}
 
@@ -728,7 +448,6 @@ export default function App() {
           )}
         </div>
 
-        {/* ONE-CLICK INVITE BANNER */}
         {invitedRoom && (
           <div className="bp-card" style={{ borderColor: "var(--bp-amber)" }}>
             <span
@@ -755,7 +474,6 @@ export default function App() {
           </div>
         )}
 
-        {/* PUBLIC FREQUENCY QUEUE */}
         <div className="bp-card" style={{ borderColor: "var(--bp-cyan)" }}>
           <span
             className="bp-card-label"
@@ -776,7 +494,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* PRIVATE FREQUENCY */}
         <div className="bp-card">
           <span className="bp-card-label">PRIVATE FREQUENCY</span>
           <label className="mono" style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
@@ -799,7 +516,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* DIRECT TUNE IN */}
         <div className="bp-card">
           <span className="bp-card-label">DIRECT TUNE IN</span>
           <input
@@ -839,230 +555,20 @@ export default function App() {
 
   // --- 1. LOBBY PHASE ---
   if (gameState.phase === "LOBBY") {
-    const missingCount = Math.max(0, 3 - gameState.players.length);
-    const activeDrill = soloDrillIndex !== null ? SOLO_DRILL_SKETCHES[soloDrillIndex] : null;
-
     return (
-      <div className="bp-container" style={{ maxWidth: 480 }}>
-        <div className="bp-header">
-          <div>
-            <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
-              {gameState.isPublic ? "PUBLIC FREQUENCY" : "PRIVATE FREQUENCY"}
-            </div>
-            <div className="mono" style={{ fontSize: 34, fontWeight: 800, letterSpacing: 6 }}>
-              {joinedRoom}
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            {MuteButton}
-            <button
-              className="bp-btn"
-              onClick={() => {
-                const inviteUrl = `${window.location.origin}/?room=${joinedRoom}`;
-                navigator.clipboard.writeText(inviteUrl);
-                setCopiedInvite(true);
-                setTimeout(() => setCopiedInvite(false), 2000);
-              }}
-              style={{ padding: "8px 12px", fontSize: 12 }}
-            >
-              {copiedInvite ? "Copied Link ✓" : "Copy Invite Link"}
-            </button>
-          </div>
-        </div>
-
-        <div className="bp-card">
-          <span className="bp-card-label">
-            CONNECTED OPERATORS ({gameState.players.length} / {gameState.groupSize})
-          </span>
-          <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-            {gameState.players.map((p) => (
-              <li
-                key={p.id}
-                className="mono"
-                style={{
-                  padding: "10px 14px",
-                  marginBottom: 8,
-                  border: p.id === myId ? "2px solid var(--bp-cyan)" : "1px solid rgba(255,255,255,0.35)",
-                  background: p.id === myId ? "rgba(125, 211, 252, 0.16)" : "rgba(255,255,255,0.06)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  fontSize: 14,
-                  opacity: p.connected === false ? 0.5 : 1,
-                }}
-              >
-                <span>
-                  {p.name} {p.id === myId && "[YOU]"}{" "}
-                  {p.connected === false && "(RECONNECTING...)"}
-                </span>
-                {p.isHost && <span style={{ color: "var(--bp-amber)" }}>★ LEAD</span>}
-              </li>
-            ))}
-          </ul>
-
-          {missingCount > 0 && (
-            <div
-              className="mono"
-              style={{
-                padding: "10px 12px",
-                marginTop: 8,
-                background: "rgba(125, 211, 252, 0.12)",
-                border: "1px dashed var(--bp-cyan)",
-                fontSize: 12,
-                textAlign: "center",
-              }}
-            >
-              Awaiting <strong>{missingCount}</strong> more operator{missingCount > 1 ? "s" : ""} to unlock transmission...
-            </div>
-          )}
-
-          {amIHost ? (
-            <div style={{ marginTop: 14 }}>
-              <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-                <button
-                  type="button"
-                  className={`bp-btn ${selectedMode === "legacy" ? "" : "bp-btn-outline"}`}
-                  onClick={() => setSelectedMode("legacy")}
-                  style={{ flex: 1, fontSize: 12, padding: "8px 6px" }}
-                >
-                  🏆 Legacy Series
-                </button>
-                <button
-                  type="button"
-                  className={`bp-btn ${selectedMode === "single" ? "" : "bp-btn-outline"}`}
-                  onClick={() => setSelectedMode("single")}
-                  style={{ flex: 1, fontSize: 12, padding: "8px 6px" }}
-                >
-                  ⚡ Quick Cipher
-                </button>
-              </div>
-              <p
-                className="mono"
-                style={{ fontSize: 11, opacity: 0.85, margin: "0 0 10px 0", textAlign: "center" }}
-              >
-                {selectedMode === "legacy"
-                  ? `Everyone plays Interceptor once (${Math.max(3, gameState.players.length)} ciphers total). Highest cumulative score wins.`
-                  : "Single cipher match with one random Interceptor."}
-              </p>
-              <button
-                className="bp-btn"
-                disabled={gameState.players.length < 3}
-                onClick={() => sendAction({ type: "START_GAME", gameMode: selectedMode })}
-                style={{ width: "100%" }}
-              >
-                {gameState.players.length < 3 ? `Awaiting ${missingCount} More Operator${missingCount > 1 ? "s" : ""}...` : "Initiate Transmission"}
-              </button>
-            </div>
-          ) : (
-            <p className="mono" style={{ textAlign: "center", fontSize: 13, opacity: 0.85, marginTop: 16 }}>
-              Standing by for Frequency Lead to initiate...
-            </p>
-          )}
-        </div>
-
-        {/* SOLO WARMUP DRILL WHILE WAITING IN LOBBY */}
-        {missingCount > 0 && (
-          <div className="bp-card" style={{ borderColor: "var(--bp-amber)" }}>
-            <span
-              className="bp-card-label"
-              style={{ borderColor: "var(--bp-amber)", color: "var(--bp-amber)" }}
-            >
-              STANDBY TRAINING SIMULATOR
-            </span>
-            {!activeDrill ? (
-              <div style={{ textAlign: "center" }}>
-                <p className="mono" style={{ fontSize: 12, marginTop: 0, marginBottom: 12, opacity: 0.9 }}>
-                  Warm up your decoding speed while waiting for operators to tune in.
-                </p>
-                <button
-                  type="button"
-                  className="bp-btn bp-btn-outline"
-                  onClick={() => {
-                    setSoloDrillIndex(0);
-                    setSoloDrillInput("");
-                    setSoloDrillSolved(false);
-                  }}
-                  style={{ width: "100%" }}
-                >
-                  🎯 Launch Solo Intercept Drill
-                </button>
-              </div>
-            ) : (
-              <div>
-                <div
-                  className="mono"
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 12,
-                    marginBottom: 8,
-                    color: "var(--bp-cyan)",
-                  }}
-                >
-                  <span>{activeDrill.hint}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSoloDrillIndex(null)}
-                    style={{
-                      background: "none",
-                      border: "none",
-                      color: "var(--bp-white)",
-                      cursor: "pointer",
-                      fontSize: 12,
-                    }}
-                  >
-                    Close ✕
-                  </button>
-                </div>
-
-                <div style={{ position: "relative", marginBottom: 10 }}>
-                  {soloDrillSolved && (
-                    <div style={{ position: "absolute", top: 10, right: 10, zIndex: 5 }}>
-                      <span className="stamp-received">RECEIVED!</span>
-                    </div>
-                  )}
-                  <DrawingCanvas strokes={activeDrill.strokes} editable={false} />
-                </div>
-
-                {!soloDrillSolved ? (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (soloDrillInput.trim().toUpperCase() === activeDrill.word) {
-                        setSoloDrillSolved(true);
-                        playSfx("receive");
-                      }
-                    }}
-                    style={{ display: "flex", gap: 8 }}
-                  >
-                    <input
-                      className="bp-input"
-                      value={soloDrillInput}
-                      onChange={(e) => setSoloDrillInput(e.target.value.toUpperCase())}
-                      placeholder="Decode sketch word..."
-                    />
-                    <button type="submit" className="bp-btn bp-btn-receive">
-                      Decode
-                    </button>
-                  </form>
-                ) : (
-                  <button
-                    type="button"
-                    className="bp-btn"
-                    onClick={() => {
-                      setSoloDrillIndex((prev) => ((prev ?? 0) + 1) % SOLO_DRILL_SKETCHES.length);
-                      setSoloDrillInput("");
-                      setSoloDrillSolved(false);
-                    }}
-                    style={{ width: "100%" }}
-                  >
-                    Next Practice Signal →
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <LobbyView
+        joinedRoom={joinedRoom}
+        gameState={gameState}
+        myId={myId}
+        amIHost={amIHost}
+        selectedMode={selectedMode}
+        onSelectMode={setSelectedMode}
+        sendAction={sendAction}
+        playSfx={playSfx}
+        showTutorial={showTutorial}
+        onCloseTutorial={() => setShowTutorial(false)}
+        settingsMenu={settingsMenu}
+      />
     );
   }
 
@@ -1075,7 +581,13 @@ export default function App() {
 
     return (
       <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
-        <div className="bp-card" style={{ marginTop: 24 }}>
+        {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
+
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+          {settingsMenu}
+        </div>
+
+        <div className="bp-card" style={{ marginTop: 12 }}>
           <span className="bp-card-label">
             {isLegacy
               ? `LEGACY SERIES // CIPHER ${completedTurns} OF ${gameState.legacyTotalRounds}`
@@ -1083,7 +595,7 @@ export default function App() {
           </span>
           {amIInterceptor ? (
             <>
-              <div className="badge-role role-interceptor">📡 ROLE: INTERCEPTOR</div>
+              <div className="badge-role role-interceptor">ROLE: INTERCEPTOR</div>
               <h2 style={{ marginTop: 16, marginBottom: 8 }}>Set the Target Cipher</h2>
               <p style={{ fontSize: 14, opacity: 0.9 }}>
                 Broadcasters will decode your cipher one character at a time.
@@ -1098,7 +610,7 @@ export default function App() {
               />
               {errorMsg && (
                 <p className="mono" style={{ color: "var(--bp-red)", fontSize: 13, marginTop: 8 }}>
-                  ⚠ {errorMsg}
+                  [!] {errorMsg}
                 </p>
               )}
               <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
@@ -1108,7 +620,7 @@ export default function App() {
                   onClick={() => sendAction({ type: "RANDOM_CIPHER" })}
                   style={{ flex: 1, fontSize: 12 }}
                 >
-                  🎲 Random Cipher
+                  Random Cipher
                 </button>
                 <button
                   type="button"
@@ -1125,7 +637,7 @@ export default function App() {
             </>
           ) : (
             <>
-              <div className="badge-role role-broadcaster">📻 ROLE: BROADCASTER</div>
+              <div className="badge-role role-broadcaster">ROLE: BROADCASTER</div>
               <h2 style={{ marginTop: 18, marginBottom: 8 }}>Monitoring {interceptorObj?.name}...</h2>
               <p style={{ fontSize: 14, opacity: 0.9 }}>
                 The Interceptor is encrypting a cipher for your squad to crack.
@@ -1137,7 +649,7 @@ export default function App() {
     );
   }
 
-  // --- Shared Blueprint Header + Live Scoreboard Drawer for Active Phases ---
+  // --- Shared Header + Live Scoreboard Drawer ---
   const displayChars = amIInterceptor
     ? (gameState.secretWord || "").split("")
     : [...gameState.revealedPrefix.split(""), "?"];
@@ -1146,6 +658,8 @@ export default function App() {
 
   const TopHeader = (
     <div>
+      {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
+
       <div className="bp-header" style={{ marginBottom: showScoreDrawer ? 8 : 16 }}>
         <div>
           <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)", letterSpacing: 1 }}>
@@ -1159,27 +673,27 @@ export default function App() {
             ))}
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
             type="button"
             className="bp-btn bp-btn-outline"
             onClick={() => setShowScoreDrawer((s) => !s)}
             title="Toggle Live Standings"
-            style={{ padding: "6px 9px", fontSize: 11 }}
+            style={{ padding: "6px 8px", fontSize: 11 }}
           >
-            🏆 {me?.score ?? 0}
+            PTS: {me?.score ?? 0}
           </button>
-          {MuteButton}
-          <div style={{ textAlign: "right" }}>
-            <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
-              WINDOW
+          {settingsMenu}
+          <div style={{ textAlign: "right", marginLeft: 4 }}>
+            <div className="mono" style={{ fontSize: 10, color: "var(--bp-cyan)" }}>
+              TIME
             </div>
             <div
               className="mono"
               style={{
-                fontSize: 28,
+                fontSize: 24,
                 fontWeight: 800,
-                color: secondsLeft <= 5 ? "var(--bp-red)" : "var(--bp-white)",
+                color: secondsLeft <= 5 ? "var(--bp-red)" : "var(--bp-text)",
               }}
             >
               {secondsLeft}s
@@ -1188,7 +702,6 @@ export default function App() {
         </div>
       </div>
 
-      {/* Collapsible Live Standings Drawer */}
       {showScoreDrawer && (
         <div
           className="bp-card mono"
@@ -1300,8 +813,8 @@ export default function App() {
               }}
             >
               {amIInterceptor
-                ? `📡 INTERCEPT FEED: Broadcasters are sketching keys starting with "${gameState.revealedPrefix.slice(-1)}"`
-                : `📻 INCOMING FEED: Broadcasters are sketching keys starting with "${gameState.revealedPrefix.slice(-1)}"`}
+                ? `INTERCEPT FEED: Broadcasters are sketching keys starting with "${gameState.revealedPrefix.slice(-1)}"`
+                : `INCOMING FEED: Broadcasters are sketching keys starting with "${gameState.revealedPrefix.slice(-1)}"`}
             </div>
             <div style={{ display: "grid", gap: 14 }}>
               {gameState.drawings.map((d) => (
@@ -1336,8 +849,8 @@ export default function App() {
           }}
         >
           {amIInterceptor
-            ? `⚡ INTERCEPT & JAM TRANSMISSIONS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`
-            : `⚡ DECODE TRANSMISSIONS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`}
+            ? `INTERCEPT & JAM TRANSMISSIONS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`
+            : `DECODE TRANSMISSIONS STARTING WITH "${gameState.revealedPrefix.slice(-1)}"!`}
         </div>
 
         <div style={{ display: "grid", gap: 14, marginBottom: 14 }}>
@@ -1351,7 +864,7 @@ export default function App() {
                   ? "var(--bp-red)"
                   : d.decodedByScorer
                   ? "var(--bp-green)"
-                  : "var(--bp-white)",
+                  : "var(--bp-border)",
               }}
             >
               <span className="bp-card-label">
@@ -1376,7 +889,7 @@ export default function App() {
                       onClick={() => sendAction({ type: "USE_EMP", artistId: d.artistId })}
                       style={{ padding: "3px 8px", fontSize: 11 }}
                     >
-                      ⚡ EMP Jam (1x)
+                      EMP Jam (1x)
                     </button>
                   )}
 
@@ -1445,7 +958,7 @@ export default function App() {
                     ? item.isGuesser
                       ? "var(--bp-red)"
                       : "var(--bp-green)"
-                    : "var(--bp-white)",
+                    : "var(--bp-text)",
                 }}
               >
                 <strong>[{item.playerName}]:</strong> {item.text}
@@ -1541,7 +1054,13 @@ export default function App() {
 
   return (
     <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
-      <div className="bp-card" style={{ marginTop: 20 }}>
+      {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
+
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+        {settingsMenu}
+      </div>
+
+      <div className="bp-card" style={{ marginTop: 12 }}>
         <span className="bp-card-label">
           {isLegacy
             ? hasMoreLegacyTurns
@@ -1563,7 +1082,6 @@ export default function App() {
           Decoded in {gameState.roundNumber} transmissions
         </p>
 
-        {/* SHAREABLE INTERCEPT REPORT BUTTONS */}
         <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
           <button
             className="bp-btn"
@@ -1574,7 +1092,7 @@ export default function App() {
             }}
             style={{ flex: 1, background: "var(--bp-cyan)", borderColor: "var(--bp-cyan)" }}
           >
-            {copiedSummary ? "Copied Report ✓" : "Copy Text Report"}
+            {copiedSummary ? "Copied Report" : "Copy Text Report"}
           </button>
           <button
             className="bp-btn bp-btn-outline"
@@ -1604,7 +1122,7 @@ export default function App() {
             }}
           >
             <span>
-              {idx === 0 ? "★ " : `#${idx + 1} `}
+              {`#${idx + 1} `}
               {p.name} {p.id === gameState.guesserId ? "[INTERCEPTOR]" : ""}
             </span>
             <strong>{p.score} PTS</strong>

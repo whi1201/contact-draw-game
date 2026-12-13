@@ -665,6 +665,41 @@ export class GameRoom implements DurableObject {
       }
     }
 
+    // 6b. Host kicks an unwanted player from the Lobby
+    if (msg.type === "KICK_PLAYER" && player.isHost && this.phase === "LOBBY") {
+      const targetId = String(msg.targetId || "");
+      if (targetId && targetId !== player.id && this.playersById.has(targetId)) {
+        const pendingTimer = this.disconnectTimers.get(targetId);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          this.disconnectTimers.delete(targetId);
+        }
+
+        this.playersById.delete(targetId);
+        this.msgRateTracker.delete(targetId);
+        this.legacyQueue = this.legacyQueue.filter((id) => id !== targetId);
+
+        for (const [wsClient, p] of this.sessions.entries()) {
+          if (p.id === targetId) {
+            this.sessions.delete(wsClient);
+            this.socketIpMap.delete(wsClient);
+            try {
+              wsClient.send(
+                JSON.stringify({
+                  type: "ERROR",
+                  message: "You were removed from the frequency by the Lead.",
+                })
+              );
+              wsClient.close(1008, "Kicked by host");
+            } catch {}
+          }
+        }
+
+        this.broadcastGameState();
+        this.syncMatchmaker();
+      }
+    }
+    
     // 7. Back to Lobby
     if (msg.type === "BACK_TO_LOBBY" && player.isHost) {
       this.resetToLobby();
