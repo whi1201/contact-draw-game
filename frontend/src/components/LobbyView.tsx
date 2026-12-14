@@ -51,6 +51,7 @@ interface LobbyViewProps {
   amIHost: boolean;
   selectedMode: "single" | "legacy";
   onSelectMode: (mode: "single" | "legacy") => void;
+  onLeaveRoom: () => void;
   sendAction: (payload: object) => void;
   playSfx: (type: SoundEffect) => void;
   showTutorial: boolean;
@@ -65,6 +66,7 @@ export function LobbyView({
   amIHost,
   selectedMode,
   onSelectMode,
+  onLeaveRoom,
   sendAction,
   playSfx,
   showTutorial,
@@ -141,6 +143,19 @@ export function LobbyView({
         </div>
       )}
 
+      {/* TOP UTILITY BAR: HOME ON LEFT, SETTINGS ON RIGHT */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10, marginBottom: 10 }}>
+        <button
+          type="button"
+          className="bp-btn bp-btn-outline"
+          onClick={onLeaveRoom}
+          style={{ padding: "6px 10px", fontSize: 12 }}
+        >
+          ← Home
+        </button>
+        {settingsMenu}
+      </div>
+
       <div className="bp-header">
         <div>
           <div className="mono" style={{ fontSize: 11, color: "var(--bp-cyan)" }}>
@@ -171,7 +186,6 @@ export function LobbyView({
           >
             QR Code
           </button>
-          {settingsMenu}
         </div>
       </div>
 
@@ -238,7 +252,7 @@ export function LobbyView({
               textAlign: "center",
             }}
           >
-            Awaiting <strong>{missingCount}</strong> more operator{missingCount > 1 ? "s" : ""} to unlock transmission...
+            Awaiting <strong>{missingCount}</strong> more operator{missingCount > 1 ? "s" : ""} (3–12 supported)...
           </div>
         )}
 
@@ -267,7 +281,7 @@ export function LobbyView({
               style={{ fontSize: 11, opacity: 0.85, margin: "0 0 10px 0", textAlign: "center" }}
             >
               {selectedMode === "legacy"
-                ? `Everyone plays Interceptor once (${playerCount} ${playerCount === 1 ? "cipher" : "ciphers"} total). Highest cumulative score wins.`
+                ? "One cipher per person. Highest cumulative score wins."
                 : "Single cipher match with one random Interceptor."}
             </p>
             <button

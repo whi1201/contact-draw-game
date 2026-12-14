@@ -102,7 +102,6 @@ export default {
   },
 };
 
-// --- CENTRAL PUBLIC MATCHMAKER ---
 export class Matchmaker implements DurableObject {
   private openRooms: Map<string, { code: string; count: number; max: number; updatedAt: number }> = new Map();
 
@@ -154,7 +153,6 @@ export class Matchmaker implements DurableObject {
   }
 }
 
-// --- INDIVIDUAL GAME ROOM ---
 export class GameRoom implements DurableObject {
   private state: DurableObjectState;
   private env: Env;
@@ -164,7 +162,7 @@ export class GameRoom implements DurableObject {
   private socketIpMap: Map<WebSocket, string> = new Map();
   private msgRateTracker: Map<string, { windowStart: number; count: number }> = new Map();
 
-  private groupSize: number = 4;
+  private groupSize: number = 12;
   private roomCode: string = "";
   private isPublic: boolean = false;
 
@@ -181,8 +179,8 @@ export class GameRoom implements DurableObject {
   private phaseEndsAt: number = 0;
   private roundUnlockedLetter: boolean = false;
   private forcedAdvance: boolean = false;
-  private stuckRoundsOnLetter: number = 0;
   private interceptorEmpAvailable: boolean = true;
+  private readyPlayerIds: Set<string> = new Set();
 
   private usedWords: Set<string> = new Set();
   private drawings: Map<string, DrawingEntry> = new Map();
@@ -212,7 +210,6 @@ export class GameRoom implements DurableObject {
     const [client, server] = Object.values(pair);
     server.accept();
 
-    // Bot Guard 1: Per-IP concurrent connection limit (max 5 sockets per IP in a room)
     let sameIpCount = 0;
     for (const ip of this.socketIpMap.values()) {
       if (ip === clientIp) sameIpCount++;
@@ -223,7 +220,6 @@ export class GameRoom implements DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Reconnect within 15s grace window
     let reconnectingPlayer: Player | undefined;
     if (sessionToken) {
       for (const p of this.playersById.values()) {
@@ -267,7 +263,6 @@ export class GameRoom implements DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Bot Guard 2: Verify Turnstile for fresh room creations / private joins
     if (!publicFlag) {
       const valid = await verifyTurnstileToken(turnstileToken, this.env.TURNSTILE_SECRET_KEY, clientIp);
       if (!valid) {
@@ -303,9 +298,11 @@ export class GameRoom implements DurableObject {
     if (isHost) {
       this.roomCode = code;
       this.isPublic = publicFlag;
-      if (requestedSize >= 3 && requestedSize <= 12) {
-        this.groupSize = requestedSize;
-      }
+      this.groupSize = publicFlag
+        ? 6
+        : requestedSize >= 3 && requestedSize <= 12
+        ? requestedSize
+        : 12;
     }
 
     const player: Player = {
@@ -335,9 +332,31 @@ export class GameRoom implements DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private removePlayerCompletely(playerId: string) {
+    this.playersById.delete(playerId);
+    this.msgRateTracker.delete(playerId);
+    this.readyPlayerIds.delete(playerId);
+    this.legacyQueue = this.legacyQueue.filter((id) => id !== playerId);
+
+    const hasHost = Array.from(this.playersById.values()).some((p) => p.isHost);
+    if (!hasHost && this.playersById.size > 0) {
+      const nextPlayer = this.playersById.values().next().value;
+      if (nextPlayer) nextPlayer.isHost = true;
+    }
+
+    if (this.playersById.size < 3 && this.phase !== "LOBBY") {
+      this.resetToLobby();
+    } else if (this.phase === "ROUND_RESULT") {
+      this.checkAllPlayersReady();
+      this.broadcastGameState();
+    } else {
+      this.broadcastGameState();
+    }
+    this.syncMatchmaker();
+  }
+
   private attachSocketListeners(server: WebSocket, player: Player) {
     server.addEventListener("message", (event) => {
-      // Bot Guard 3: Per-player message rate limit (max 20 packets / second)
       const now = Date.now();
       const tracker = this.msgRateTracker.get(player.id) || { windowStart: now, count: 0 };
       if (now - tracker.windowStart > 1000) {
@@ -363,25 +382,14 @@ export class GameRoom implements DurableObject {
       player.connected = false;
       this.broadcastGameState();
 
-      // 15-second reconnect grace period
+      if (this.phase === "ROUND_RESULT") {
+        this.checkAllPlayersReady();
+      }
+
       const timer = setTimeout(() => {
         this.disconnectTimers.delete(player.id);
         if (!player.connected) {
-          this.playersById.delete(player.id);
-          this.msgRateTracker.delete(player.id);
-          this.legacyQueue = this.legacyQueue.filter((id) => id !== player.id);
-
-          if (player.isHost && this.playersById.size > 0) {
-            const nextPlayer = this.playersById.values().next().value;
-            if (nextPlayer) nextPlayer.isHost = true;
-          }
-
-          if (this.playersById.size < 3 && this.phase !== "LOBBY") {
-            this.resetToLobby();
-          } else {
-            this.broadcastGameState();
-          }
-          this.syncMatchmaker();
+          this.removePlayerCompletely(player.id);
         }
       }, 15_000);
 
@@ -468,23 +476,33 @@ export class GameRoom implements DurableObject {
     this.secretWord = "";
     this.revealedCount = 0;
     this.roundNumber = 0;
-    this.stuckRoundsOnLetter = 0;
     this.forcedAdvance = false;
     this.interceptorEmpAvailable = true;
+    this.readyPlayerIds.clear();
     this.drawings.clear();
     this.broadcastGameState();
     this.syncMatchmaker();
   }
 
+  private checkAllPlayersReady() {
+    if (this.phase !== "ROUND_RESULT") return;
+    const activePlayers = Array.from(this.playersById.values()).filter((p) => p.connected);
+    if (activePlayers.length === 0) return;
+
+    const allReady = activePlayers.every((p) => this.readyPlayerIds.has(p.id));
+    if (allReady) {
+      this.readyPlayerIds.clear();
+      this.startDrawingPhase();
+    }
+  }
+
   private handleClientMessage(player: Player, msg: any, ws: WebSocket) {
-    // 1. Host starts a game from Lobby ("single" or "legacy")
     if (msg.type === "START_GAME" && player.isHost && this.playersById.size >= 3) {
       this.usedWords.clear();
       const chosenMode = msg.gameMode === "single" ? "single" : "legacy";
       this.startNewCipherSeries(true, chosenMode);
     }
 
-    // 1b. Host advances to next Interceptor in Legacy Mode (preserves cumulative scores)
     if (
       msg.type === "NEXT_ROUND" &&
       player.isHost &&
@@ -494,7 +512,6 @@ export class GameRoom implements DurableObject {
       this.startNewCipherSeries(false);
     }
 
-    // 1c. Host starts a fresh "New Game" directly from GAME_OVER (resets scores & starts immediately)
     if (
       msg.type === "NEW_GAME" &&
       player.isHost &&
@@ -505,7 +522,6 @@ export class GameRoom implements DurableObject {
       this.startNewCipherSeries(true, this.gameMode);
     }
 
-    // 2. Interceptor submits the secret cipher
     if (msg.type === "SUBMIT_SECRET_WORD" && player.id === this.guesserId && this.phase === "PICK_WORD") {
       const rawWord = String(msg.word || "").trim().toUpperCase();
       if (!isCleanWord(rawWord)) {
@@ -519,23 +535,20 @@ export class GameRoom implements DurableObject {
       }
       this.secretWord = rawWord;
       this.revealedCount = 1;
-      this.stuckRoundsOnLetter = 0;
       this.forcedAdvance = false;
       this.interceptorEmpAvailable = true;
       this.startDrawingPhase();
     }
 
-    // 2b. Interceptor requests a random 6-9 letter cipher
-     if (msg.type === "RANDOM_CIPHER" && player.id === this.guesserId && this.phase === "PICK_WORD") {
-   ws.send(
-     JSON.stringify({
-       type: "CIPHER_SUGGESTION",
-       word: getRandomCipherWord(),
-     })
-   );
- }
+    if (msg.type === "RANDOM_CIPHER" && player.id === this.guesserId && this.phase === "PICK_WORD") {
+      ws.send(
+        JSON.stringify({
+          type: "CIPHER_SUGGESTION",
+          word: getRandomCipherWord(),
+        })
+      );
+    }
 
-    // 3. Active Broadcaster streams a drawing stroke or fill action
     if (msg.type === "ADD_STROKE" && this.phase === "DRAWING") {
       const entry = this.drawings.get(player.id);
       if (
@@ -560,7 +573,6 @@ export class GameRoom implements DurableObject {
       }
     }
 
-    // 3b. Active Broadcaster undoes their last stroke
     if (msg.type === "UNDO_STROKE" && this.phase === "DRAWING") {
       const entry = this.drawings.get(player.id);
       if (entry && entry.strokes.length > 0) {
@@ -572,7 +584,6 @@ export class GameRoom implements DurableObject {
       }
     }
 
-    // 4. Active Broadcaster clears their canvas
     if (msg.type === "CLEAR_CANVAS" && this.phase === "DRAWING") {
       const entry = this.drawings.get(player.id);
       if (entry) {
@@ -581,7 +592,6 @@ export class GameRoom implements DurableObject {
       }
     }
 
-    // 5. Interceptor 1-Click EMP Pulse (available once per cipher in 7+ player rooms)
     if (
       msg.type === "USE_EMP" &&
       player.id === this.guesserId &&
@@ -597,7 +607,7 @@ export class GameRoom implements DurableObject {
         const unit = this.getPointUnit();
         const broadcasterCount = Math.max(1, this.playersById.size - 1);
         const activeDrawings = Math.max(1, this.drawings.size);
-        const jamPts = 0.5 * (broadcasterCount / activeDrawings) * unit;
+        const jamPts = 1.25 * (broadcasterCount / activeDrawings) * unit;
         player.score = this.roundScore(player.score + jamPts);
 
         this.broadcastRaw({
@@ -616,7 +626,6 @@ export class GameRoom implements DurableObject {
       }
     }
 
-    // 6. Players submit rapid guesses during GUESSING phase
     if (msg.type === "SUBMIT_GUESS" && this.phase === "GUESSING") {
       const cleanGuess = String(msg.guess || "").trim().toUpperCase().replace(/[^A-Z]/g, "");
       if (!cleanGuess) return;
@@ -637,7 +646,7 @@ export class GameRoom implements DurableObject {
           matchedAny = true;
           if (isGuesser) {
             entry.blockedByGuesser = true;
-            const jamPts = 0.5 * (broadcasterCount / activeDrawings) * unit;
+            const jamPts = 1.25 * (broadcasterCount / activeDrawings) * unit;
             player.score = this.roundScore(player.score + jamPts);
             stateChanged = true;
           } else if (!entry.decodedByScorer) {
@@ -665,7 +674,28 @@ export class GameRoom implements DurableObject {
       }
     }
 
-    // 6b. Host kicks an unwanted player from the Lobby
+    // Player clicks READY during the ROUND_RESULT standings intermission
+    if (msg.type === "READY_NEXT_ROUND" && this.phase === "ROUND_RESULT") {
+      this.readyPlayerIds.add(player.id);
+      this.broadcastGameState();
+      this.checkAllPlayersReady();
+    }
+
+    // Player voluntarily leaves room via Home button
+    if (msg.type === "LEAVE_ROOM") {
+      const pendingTimer = this.disconnectTimers.get(player.id);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this.disconnectTimers.delete(player.id);
+      }
+      this.sessions.delete(ws);
+      this.socketIpMap.delete(ws);
+      this.removePlayerCompletely(player.id);
+      try {
+        ws.close(1000, "Left room");
+      } catch {}
+    }
+
     if (msg.type === "KICK_PLAYER" && player.isHost && this.phase === "LOBBY") {
       const targetId = String(msg.targetId || "");
       if (targetId && targetId !== player.id && this.playersById.has(targetId)) {
@@ -674,10 +704,6 @@ export class GameRoom implements DurableObject {
           clearTimeout(pendingTimer);
           this.disconnectTimers.delete(targetId);
         }
-
-        this.playersById.delete(targetId);
-        this.msgRateTracker.delete(targetId);
-        this.legacyQueue = this.legacyQueue.filter((id) => id !== targetId);
 
         for (const [wsClient, p] of this.sessions.entries()) {
           if (p.id === targetId) {
@@ -695,12 +721,10 @@ export class GameRoom implements DurableObject {
           }
         }
 
-        this.broadcastGameState();
-        this.syncMatchmaker();
+        this.removePlayerCompletely(targetId);
       }
     }
-    
-    // 7. Back to Lobby
+
     if (msg.type === "BACK_TO_LOBBY" && player.isHost) {
       this.resetToLobby();
       this.syncMatchmaker();
@@ -736,6 +760,7 @@ export class GameRoom implements DurableObject {
     this.clearTimer();
     this.phase = "DRAWING";
     this.roundNumber += 1;
+    this.readyPlayerIds.clear();
     this.drawings.clear();
 
     const scorers = Array.from(this.playersById.values()).filter((p) => p.id !== this.guesserId);
@@ -806,19 +831,16 @@ export class GameRoom implements DurableObject {
     if (anySecured) {
       this.roundUnlockedLetter = true;
       this.forcedAdvance = false;
-      this.stuckRoundsOnLetter = 0;
       this.revealedCount += 1;
     } else {
-      this.stuckRoundsOnLetter += 1;
-      if (this.stuckRoundsOnLetter >= 2) {
-        this.roundUnlockedLetter = true;
-        this.forcedAdvance = true;
-        this.stuckRoundsOnLetter = 0;
-        this.revealedCount += 1;
-      } else {
-        this.roundUnlockedLetter = false;
-        this.forcedAdvance = false;
+      // Award Interceptor a defense bonus when zero signals survive, and advance after 1 blocked wave
+      const interceptor = this.guesserId ? this.playersById.get(this.guesserId) : undefined;
+      if (interceptor) {
+        interceptor.score = this.roundScore(interceptor.score + 0.75 * unit);
       }
+      this.roundUnlockedLetter = true;
+      this.forcedAdvance = true;
+      this.revealedCount += 1;
     }
 
     if (this.revealedCount >= this.secretWord.length) {
@@ -829,13 +851,16 @@ export class GameRoom implements DurableObject {
     }
 
     this.phase = "ROUND_RESULT";
-    const durationMs = 5_000;
-    this.phaseEndsAt = Date.now() + durationMs;
+    this.readyPlayerIds.clear();
+    // 60s safety fallback in case a player steps away; otherwise advances immediately when all press READY
+    const fallbackMs = 60_000;
+    this.phaseEndsAt = Date.now() + fallbackMs;
     this.broadcastGameState();
 
     this.phaseTimer = setTimeout(() => {
+      this.readyPlayerIds.clear();
       this.startDrawingPhase();
-    }, durationMs);
+    }, fallbackMs);
   }
 
   private resetToLobby() {
@@ -848,9 +873,9 @@ export class GameRoom implements DurableObject {
     this.revealedCount = 0;
     this.roundNumber = 0;
     this.phaseEndsAt = 0;
-    this.stuckRoundsOnLetter = 0;
     this.forcedAdvance = false;
     this.interceptorEmpAvailable = true;
+    this.readyPlayerIds.clear();
     this.usedWords.clear();
     this.drawings.clear();
     this.broadcastGameState();
@@ -877,6 +902,7 @@ export class GameRoom implements DurableObject {
     }));
     const revealedPrefix = this.secretWord.slice(0, this.revealedCount);
     const serverTime = Date.now();
+    const readyIdsArray = Array.from(this.readyPlayerIds);
 
     for (const [ws, recipient] of this.sessions.entries()) {
       const isGuesser = recipient.id === this.guesserId;
@@ -919,6 +945,7 @@ export class GameRoom implements DurableObject {
         roundUnlockedLetter: this.roundUnlockedLetter,
         forcedAdvance: this.forcedAdvance,
         interceptorEmpAvailable: this.interceptorEmpAvailable,
+        readyPlayerIds: readyIdsArray,
         myPrompt: myDrawing?.prompt || null,
         drawings: sanitizedDrawings,
       };

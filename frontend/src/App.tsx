@@ -51,7 +51,6 @@ export default function App() {
   const [name, setName] = useState(() => sessionStorage.getItem("bugged_name") || "");
   const [roomCode, setRoomCode] = useState(initialRoomParam);
   const [invitedRoom, setInvitedRoom] = useState(initialRoomParam.length === 4 ? initialRoomParam : "");
-  const [groupSize, setGroupSize] = useState(4);
   const [selectedMode, setSelectedMode] = useState<"single" | "legacy">("legacy");
   const [joinedRoom, setJoinedRoom] = useState<string | null>(null);
   const [myId, setMyId] = useState<string>("");
@@ -194,6 +193,22 @@ export default function App() {
 
   const sendAction = (payload: object) => {
     wsRef.current?.send(JSON.stringify(payload));
+  };
+
+  const handleLeaveRoom = () => {
+    try {
+      wsRef.current?.send(JSON.stringify({ type: "LEAVE_ROOM" }));
+      wsRef.current?.close(1000, "User left");
+    } catch {
+      // Ignore close errors
+    }
+    wsRef.current = null;
+    activeRoomRef.current = null;
+    sessionStorage.removeItem("bugged_session_token");
+    setJoinedRoom(null);
+    setGameState(null);
+    setFeed([]);
+    setErrorMsg(null);
   };
 
   const connectToRoom = (
@@ -400,6 +415,7 @@ export default function App() {
       <div className="bp-container" style={{ maxWidth: 480 }}>
         {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
 
+        {/* 1. BUGGED HEADER + SETTINGS */}
         <div className="bp-header">
           <div>
             <h1 className="bp-title">BUGGED</h1>
@@ -424,6 +440,7 @@ export default function App() {
           </div>
         )}
 
+        {/* 2. CALLSIGN + CLOUDFLARE TURNSTILE CHECK */}
         <div className="bp-card">
           <span className="bp-card-label">OPERATOR ID</span>
           <label className="mono" style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
@@ -437,8 +454,8 @@ export default function App() {
               if (errorMsg) setErrorMsg(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && invitedRoom) {
-                connectToRoom(invitedRoom, { mode: "join" });
+              if (e.key === "Enter" && roomCode.trim().length === 4) {
+                connectToRoom(roomCode.trim(), { mode: "join" });
               }
             }}
             placeholder="e.g. ECHO-7"
@@ -448,32 +465,75 @@ export default function App() {
           )}
         </div>
 
-        {invitedRoom && (
-          <div className="bp-card" style={{ borderColor: "var(--bp-amber)" }}>
-            <span
-              className="bp-card-label"
-              style={{ borderColor: "var(--bp-amber)", color: "var(--bp-amber)" }}
-            >
-              INCOMING FREQUENCY INVITE
-            </span>
-            <p className="mono" style={{ fontSize: 13, marginTop: 0, marginBottom: 12 }}>
-              You were invited to frequency <strong>{invitedRoom}</strong>. Enter your callsign above to join.
-            </p>
-            <button
-              className="bp-btn"
-              onClick={() => connectToRoom(invitedRoom, { mode: "join" })}
-              style={{
-                width: "100%",
-                background: "var(--bp-amber)",
-                borderColor: "var(--bp-amber)",
-                color: "#1e1b09",
-              }}
-            >
-              Join Frequency {invitedRoom} →
-            </button>
-          </div>
-        )}
+        {/* 3. DIRECT TUNE IN (AUTO-FILLED WHEN USING QR CODE OR INVITE LINK) */}
+        <div
+          className="bp-card"
+          style={invitedRoom ? { borderColor: "var(--bp-amber)" } : undefined}
+        >
+          <span
+            className="bp-card-label"
+            style={invitedRoom ? { borderColor: "var(--bp-amber)", color: "var(--bp-amber)" } : undefined}
+          >
+            {invitedRoom ? `INVITED TO FREQUENCY ${invitedRoom}` : "DIRECT TUNE IN"}
+          </span>
+          <input
+            className="bp-input"
+            value={roomCode}
+            onChange={(e) => {
+              const cleaned = e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
+              setRoomCode(cleaned);
+              if (invitedRoom && cleaned !== invitedRoom) setInvitedRoom("");
+              if (errorMsg) setErrorMsg(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && roomCode.trim().length === 4) {
+                connectToRoom(roomCode.trim(), { mode: "join" });
+              }
+            }}
+            maxLength={4}
+            placeholder="4-LETTER FREQ"
+            style={{ textAlign: "center", letterSpacing: 6, fontSize: 20, marginBottom: 12 }}
+          />
+          <button
+            className="bp-btn"
+            onClick={() => {
+              if (roomCode.trim().length !== 4) {
+                setErrorMsg("Enter a valid 4-letter frequency code!");
+                return;
+              }
+              connectToRoom(roomCode.trim(), { mode: "join" });
+            }}
+            style={
+              invitedRoom
+                ? {
+                    width: "100%",
+                    background: "var(--bp-amber)",
+                    borderColor: "var(--bp-amber)",
+                    color: "#1e1b09",
+                  }
+                : { width: "100%" }
+            }
+          >
+            {invitedRoom ? `Join Frequency ${invitedRoom} →` : "Tune Into Frequency"}
+          </button>
+        </div>
 
+        {/* 4. OPEN PRIVATE FREQUENCY (1-CLICK ROOM CREATION, 3-12 PLAYERS) */}
+        <div className="bp-card">
+          <span className="bp-card-label">PRIVATE FREQUENCY</span>
+          <p className="mono" style={{ fontSize: 12, marginTop: 0, marginBottom: 12, opacity: 0.9 }}>
+            Create a private room and share the code or QR link. Start anytime with 3–12 operators.
+          </p>
+          <button
+            className="bp-btn bp-btn-outline"
+            onClick={() => connectToRoom(generateRoomCode(), { mode: "create", size: 12 })}
+            style={{ width: "100%" }}
+          >
+            Create Private Room
+          </button>
+        </div>
+
+        {/* 5. OPEN CHANNEL (PUBLIC MATCHMAKING) */}
         <div className="bp-card" style={{ borderColor: "var(--bp-cyan)" }}>
           <span
             className="bp-card-label"
@@ -491,56 +551,6 @@ export default function App() {
             style={{ width: "100%", background: "var(--bp-cyan)", borderColor: "var(--bp-cyan)" }}
           >
             {joiningPublic ? "Scanning Frequencies..." : "Join Public Frequency"}
-          </button>
-        </div>
-
-        <div className="bp-card">
-          <span className="bp-card-label">PRIVATE FREQUENCY</span>
-          <label className="mono" style={{ display: "block", fontSize: 13, marginBottom: 8 }}>
-            SQUAD CAPACITY: <strong>{groupSize} OPERATORS</strong>
-          </label>
-          <input
-            type="range"
-            min={3}
-            max={12}
-            value={groupSize}
-            onChange={(e) => setGroupSize(Number(e.target.value))}
-            style={{ width: "100%", marginBottom: 14, accentColor: "#7dd3fc" }}
-          />
-          <button
-            className="bp-btn"
-            onClick={() => connectToRoom(generateRoomCode(), { mode: "create", size: groupSize })}
-            style={{ width: "100%" }}
-          >
-            Open Private Frequency
-          </button>
-        </div>
-
-        <div className="bp-card">
-          <span className="bp-card-label">DIRECT TUNE IN</span>
-          <input
-            className="bp-input"
-            value={roomCode}
-            onChange={(e) => {
-              setRoomCode(e.target.value.toUpperCase());
-              if (errorMsg) setErrorMsg(null);
-            }}
-            maxLength={4}
-            placeholder="4-LETTER FREQ"
-            style={{ textAlign: "center", letterSpacing: 6, fontSize: 20, marginBottom: 12 }}
-          />
-          <button
-            className="bp-btn bp-btn-outline"
-            onClick={() => {
-              if (roomCode.trim().length !== 4) {
-                setErrorMsg("Enter a valid 4-letter frequency code!");
-                return;
-              }
-              connectToRoom(roomCode.trim(), { mode: "join" });
-            }}
-            style={{ width: "100%" }}
-          >
-            Tune Into Frequency
           </button>
         </div>
       </div>
@@ -563,6 +573,7 @@ export default function App() {
         amIHost={amIHost}
         selectedMode={selectedMode}
         onSelectMode={setSelectedMode}
+        onLeaveRoom={handleLeaveRoom}
         sendAction={sendAction}
         playSfx={playSfx}
         showTutorial={showTutorial}
@@ -583,7 +594,15 @@ export default function App() {
       <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
         {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
 
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12 }}>
+          <button
+            type="button"
+            className="bp-btn bp-btn-outline"
+            onClick={handleLeaveRoom}
+            style={{ padding: "6px 10px", fontSize: 12 }}
+          >
+            ← Home
+          </button>
           {settingsMenu}
         </div>
 
@@ -655,10 +674,34 @@ export default function App() {
     : [...gameState.revealedPrefix.split(""), "?"];
 
   const liveSortedPlayers = [...gameState.players].sort((a, b) => b.score - a.score);
+  const hideCountdown = gameState.phase === "ROUND_RESULT";
 
   const TopHeader = (
     <div>
       {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10, marginBottom: 8 }}>
+        <button
+          type="button"
+          className="bp-btn bp-btn-outline"
+          onClick={handleLeaveRoom}
+          style={{ padding: "5px 9px", fontSize: 11 }}
+        >
+          ← Home
+        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className="bp-btn bp-btn-outline"
+            onClick={() => setShowScoreDrawer((s) => !s)}
+            title="Toggle Live Standings"
+            style={{ padding: "5px 9px", fontSize: 11 }}
+          >
+            PTS: {me?.score ?? 0}
+          </button>
+          {settingsMenu}
+        </div>
+      </div>
 
       <div className="bp-header" style={{ marginBottom: showScoreDrawer ? 8 : 16 }}>
         <div>
@@ -673,17 +716,7 @@ export default function App() {
             ))}
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <button
-            type="button"
-            className="bp-btn bp-btn-outline"
-            onClick={() => setShowScoreDrawer((s) => !s)}
-            title="Toggle Live Standings"
-            style={{ padding: "6px 8px", fontSize: 11 }}
-          >
-            PTS: {me?.score ?? 0}
-          </button>
-          {settingsMenu}
+        {!hideCountdown && (
           <div style={{ textAlign: "right", marginLeft: 4 }}>
             <div className="mono" style={{ fontSize: 10, color: "var(--bp-cyan)" }}>
               TIME
@@ -699,7 +732,7 @@ export default function App() {
               {secondsLeft}s
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {showScoreDrawer && (
@@ -970,49 +1003,43 @@ export default function App() {
     );
   }
 
-  // --- 5. ROUND RESULT PHASE (5s) ---
+  // --- 5. ROUND RESULT PHASE (STANDINGS + READY-UP CHECK) ---
   if (gameState.phase === "ROUND_RESULT") {
+    const readyIds = new Set(gameState.readyPlayerIds || []);
+    const activePlayers = gameState.players.filter((p) => p.connected !== false);
+    const readyCount = activePlayers.filter((p) => readyIds.has(p.id)).length;
+    const amIReady = readyIds.has(myId);
+
     return (
       <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
         {TopHeader}
+
         <div
           className="bp-card"
           style={{
-            borderColor: gameState.forcedAdvance
-              ? "var(--bp-amber)"
-              : gameState.roundUnlockedLetter
-              ? "var(--bp-green)"
-              : "var(--bp-red)",
+            borderColor: gameState.forcedAdvance ? "var(--bp-amber)" : "var(--bp-green)",
           }}
         >
           <span className="bp-card-label">TRANSMISSION REPORT</span>
           <h2
             style={{
               margin: "6px 0 8px 0",
-              color: gameState.forcedAdvance
-                ? "var(--bp-amber)"
-                : gameState.roundUnlockedLetter
-                ? "var(--bp-green)"
-                : "var(--bp-red)",
+              color: gameState.forcedAdvance ? "var(--bp-amber)" : "var(--bp-green)",
             }}
           >
             {gameState.forcedAdvance
-              ? "SIGNAL OVERRIDE // CHARACTER FORCE-UNLOCKED"
-              : gameState.roundUnlockedLetter
-              ? "SIGNAL RECEIVED // CHARACTER UNLOCKED"
-              : "ALL SIGNALS JAMMED"}
+              ? "WAVE BLOCKED // NEXT LETTER UNLOCKED"
+              : "SIGNAL RECEIVED // LETTER UNLOCKED"}
           </h2>
           <p className="mono" style={{ margin: 0, fontSize: 13 }}>
-            {gameState.forcedAdvance
-              ? `2-strike stalemate override. Advancing to character "${gameState.revealedPrefix.slice(-1)}".`
-              : gameState.roundUnlockedLetter
-              ? `Next transmission locks onto character "${gameState.revealedPrefix.slice(-1)}".`
-              : `Cipher blocked. Re-transmitting on character "${gameState.revealedPrefix.slice(-1)}".`}
+            Next transmission locks onto character{" "}
+            <strong>"{gameState.revealedPrefix.slice(-1)}"</strong>.
           </p>
         </div>
 
+        {/* KEY LOG */}
         <div className="bp-card" style={{ textAlign: "left" }}>
-          <span className="bp-card-label">KEY LOG</span>
+          <span className="bp-card-label">WAVE KEY LOG</span>
           {gameState.drawings.map((d) => (
             <div
               key={d.artistId}
@@ -1040,6 +1067,60 @@ export default function App() {
             </div>
           ))}
         </div>
+
+        {/* CURRENT STANDINGS + READY STATUS */}
+        <div className="bp-card" style={{ textAlign: "left" }}>
+          <span className="bp-card-label">CURRENT STANDINGS</span>
+          {liveSortedPlayers.map((p, idx) => {
+            const isReady = readyIds.has(p.id);
+            return (
+              <div
+                key={p.id}
+                className="mono"
+                style={{
+                  padding: "9px 12px",
+                  marginBottom: 6,
+                  border: idx === 0 ? "2px solid var(--bp-amber)" : "1px solid rgba(255,255,255,0.28)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  fontSize: 13,
+                }}
+              >
+                <span>
+                  #{idx + 1} {p.name} {p.id === gameState.guesserId ? "[INT]" : ""}
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <strong>{p.score} PTS</strong>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      padding: "2px 6px",
+                      borderRadius: 4,
+                      background: isReady ? "rgba(74, 222, 128, 0.2)" : "rgba(255,255,255,0.1)",
+                      color: isReady ? "var(--bp-green)" : "var(--bp-cyan)",
+                    }}
+                  >
+                    {isReady ? "READY" : "WAITING"}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* READY BUTTON */}
+        <button
+          type="button"
+          className={`bp-btn ${amIReady ? "bp-btn-outline" : "bp-btn-receive"}`}
+          disabled={amIReady}
+          onClick={() => sendAction({ type: "READY_NEXT_ROUND" })}
+          style={{ width: "100%", fontSize: 15, padding: "12px" }}
+        >
+          {amIReady
+            ? `READY (${readyCount} / ${activePlayers.length} OPERATORS)`
+            : `READY FOR NEXT WAVE (${readyCount} / ${activePlayers.length})`}
+        </button>
       </div>
     );
   }
@@ -1056,7 +1137,15 @@ export default function App() {
     <div className="bp-container" style={{ maxWidth: 480, textAlign: "center" }}>
       {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
 
-      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12 }}>
+        <button
+          type="button"
+          className="bp-btn bp-btn-outline"
+          onClick={handleLeaveRoom}
+          style={{ padding: "6px 10px", fontSize: 12 }}
+        >
+          ← Home
+        </button>
         {settingsMenu}
       </div>
 

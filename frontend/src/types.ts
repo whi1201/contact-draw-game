@@ -34,6 +34,7 @@ export interface GameState {
   roundUnlockedLetter: boolean;
   forcedAdvance?: boolean;
   interceptorEmpAvailable?: boolean;
+  readyPlayerIds?: string[];
   myPrompt: string | null;
   drawings: DrawingEntry[];
 }
