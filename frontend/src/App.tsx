@@ -3,6 +3,7 @@ import { DrawingCanvas } from "./DrawingCanvas";
 import { TutorialModal } from "./TutorialModal";
 import { SettingsDropdown } from "./components/SettingsDropdown";
 import { LobbyView } from "./components/LobbyView";
+import { AboutModal } from "./components/AboutModal";
 import { playRadioSfx } from "./utils/audio";
 import { buildShareText, downloadInterceptCard } from "./utils/exportCard";
 import type { GameState, FeedItem, SoundEffect } from "./types";
@@ -68,6 +69,7 @@ export default function App() {
       return false;
     }
   });
+  const [showAbout, setShowAbout] = useState(false);
   const [showScoreDrawer, setShowScoreDrawer] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     try {
@@ -414,6 +416,7 @@ export default function App() {
     return (
       <div className="bp-container" style={{ maxWidth: 480 }}>
         {showTutorial && <TutorialModal onClose={() => setShowTutorial(false)} />}
+        {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
 
         {/* 1. BUGGED HEADER + SETTINGS */}
         <div className="bp-header">
@@ -553,6 +556,24 @@ export default function App() {
             {joiningPublic ? "Scanning Frequencies..." : "Join Public Frequency"}
           </button>
         </div>
+
+        {/* FOOTER: ABOUT THE GAME */}
+        <div
+          style={{
+            marginTop: 18,
+            marginBottom: 24,
+            textAlign: "center",
+          }}
+        >
+          <button
+            type="button"
+            className="bp-btn bp-btn-outline"
+            onClick={() => setShowAbout(true)}
+            style={{ fontSize: 12, padding: "7px 14px", opacity: 0.9 }}
+          >
+            About the Game
+          </button>
+        </div>
       </div>
     );
   }
@@ -575,7 +596,6 @@ export default function App() {
         onSelectMode={setSelectedMode}
         onLeaveRoom={handleLeaveRoom}
         sendAction={sendAction}
-        playSfx={playSfx}
         showTutorial={showTutorial}
         onCloseTutorial={() => setShowTutorial(false)}
         settingsMenu={settingsMenu}
